@@ -1,14 +1,18 @@
 // The find-events Edge Function: Hololoco looking around town for events by itself.
 //
-// The database wakes it with { action: "tick" } (pg_net, from the found-tick job
-// every three minutes while a run is open; see the found_events migration). Each
-// tick does whatever the tables say is waiting, inside a time budget, and stops:
-//   1. A queued run becomes one search per topic that's due (every topic when staff
-//      asked for the run), all sent to Claude as one Message Batch. Batches have no
-//      time limit, which an Edge Function on the free plan does (150 s), and cost half.
+// The database wakes it with { action: "tick" } (pg_net, from the found-tick job, which
+// runs every five minutes only while a run is open: private.found_wake switches it on
+// and off). Each tick does whatever the tables say is waiting, inside a time budget,
+// and stops:
+//   1. A queued run becomes its searches, sized by the run's mode (size.ts): in test
+//      mode one topic, the one searched longest ago; when live, one per topic that's
+//      due (every topic when staff asked for the run). They go to Claude as one Message
+//      Batch. Batches have no time limit, which an Edge Function on the free plan does
+//      (150 s), and cost half.
 //   2. When the batch ends, each search has either saved its events or stopped early;
 //      one that stopped carries on in the next batch (up to MAX_ROUNDS requests).
-//   3. Saved events are placed (place.ts) and stored as pending for staff.
+//   3. Saved events are placed (place.ts) and stored as pending for staff, up to the
+//      run's limit (cap.ts); past that the run stops.
 //
 // Anyone can call it, so it trusts nothing in the request: it only does work the
 // database queued, and only the daily job or staff (run_finder) queue a run.
@@ -19,7 +23,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import Anthropic from "npm:@anthropic-ai/sdk@1.8.0";
 import postgres from "https://deno.land/x/postgresjs@v3.4.5/mod.js";
+import { budgetFor, placeWithinBudget, type Budget } from "./cap.ts";
 import { placeEvent, venueKey, type Area } from "./place.ts";
+import { sizeOf, type Size } from "./size.ts";
 import { SAVE_TOOL, SYSTEM, TOPICS, type FoundEvent, type Topic } from "./topics.ts";
 
 const MODEL = "claude-opus-5-5";
@@ -102,20 +108,29 @@ async function startQueuedRuns() {
   const runs = await sql`
     update public.found_runs set status = 'running'
     where id in (select id from public.found_runs where status = 'queued' order by id for update skip locked)
-    returning id, area_id, all_topics`;
+    returning id, area_id, all_topics, mode`;
   for (const run of runs) {
-    const due: Topic[] = [];
-    for (const topic of TOPICS) {
-      if (run.all_topics) {
-        due.push(topic);
-        continue;
-      }
-      const [last] = await sql`
-        select max(s.created_at) as at from public.found_searches s
-        join public.found_runs r on r.id = s.run_id
-        where s.topic = ${topic.id} and r.area_id = ${run.area_id} and s.status <> 'failed'`;
+    const size = sizeOf(run.mode);
+    // When each topic was last searched here (a failed search doesn't count, so it's tried again).
+    const rows = await sql`
+      select s.topic, max(s.created_at) as at from public.found_searches s
+      join public.found_runs r on r.id = s.run_id
+      where r.area_id = ${run.area_id} and s.status <> 'failed'
+      group by s.topic`;
+    const last = new Map<string, number>();
+    for (const row of rows) last.set(String(row.topic), new Date(row.at).getTime());
+    const lastOf = (topic: Topic): number => last.get(topic.id) ?? 0;
+
+    let due: Topic[];
+    if (size.topicsPerRun !== null) {
+      // A small run: the topics searched longest ago, so each one gets its turn.
+      // (sort is stable, so ties keep the order of TOPICS.)
+      due = [...TOPICS].sort((a, b) => lastOf(a) - lastOf(b)).slice(0, size.topicsPerRun);
+    } else if (run.all_topics) {
+      due = TOPICS;
+    } else {
       // Half a day's slack, so a run a little earlier than yesterday's still counts.
-      if (!last?.at || Date.now() - new Date(last.at).getTime() > (topic.every - 0.5) * 86_400_000) due.push(topic);
+      due = TOPICS.filter((topic) => Date.now() - lastOf(topic) > (topic.every - 0.5) * 86_400_000);
     }
     for (const topic of due) {
       await sql`insert into public.found_searches (run_id, topic) values (${run.id}, ${topic.id})`;
@@ -127,7 +142,8 @@ async function startQueuedRuns() {
 async function submitWaiting(client: Anthropic) {
   return await sql.begin(async (tx) => {
     const waiting = await tx`
-      select s.id, s.topic, s.round, s.messages, s.status, r.area_id
+      select s.id, s.run_id, s.topic, s.round, s.messages, s.status, r.area_id, r.mode,
+        (select coalesce(sum(s2.added), 0) from public.found_searches s2 where s2.run_id = s.run_id)::int as run_added
       from public.found_searches s join public.found_runs r on r.id = s.run_id
       where s.status in ('queued', 'continue') and s.round < ${MAX_ROUNDS}
       order by s.id
@@ -138,15 +154,26 @@ async function submitWaiting(client: Anthropic) {
     const requests: Json[] = [];
     const conversations = new Map<number, Json[]>();
     for (const search of waiting) {
+      const size = sizeOf(search.mode);
+      // A run that has added all it may (cap.ts) sends nothing more: there's nowhere to put it.
+      if (budgetFor(search.run_added, size.maxEvents).left <= 0) {
+        await tx`
+          update public.found_searches set status = 'done', error = coalesce(error, 'capped'),
+            found = null, messages = null, updated_at = now()
+          where id = ${search.id}`;
+        continue;
+      }
       const topic = TOPICS.find((t) => t.id === search.topic);
       const area = await areaOf(tx, search.area_id);
       if (!topic || !area) {
         await tx`update public.found_searches set status = 'failed', error = 'unknown_topic', updated_at = now() where id = ${search.id}`;
         continue;
       }
-      const messages: Json[] = search.status === "queued" ? [{ role: "user", content: await firstMessage(tx, area, topic) }] : search.messages;
+      const messages: Json[] = search.status === "queued"
+        ? [{ role: "user", content: await firstMessage(tx, area, topic, size) }]
+        : search.messages;
       conversations.set(search.id, messages);
-      requests.push({ custom_id: `s${search.id}r${search.round + 1}`, params: requestFor(area, messages) });
+      requests.push({ custom_id: `s${search.id}r${search.round + 1}`, params: requestFor(area, messages, size) });
     }
     if (requests.length === 0) return 0;
 
@@ -176,7 +203,7 @@ async function areaOf(tx: postgres.Sql, id: string): Promise<Area | null> {
   return (area as Area) ?? null;
 }
 
-function requestFor(area: Area, messages: Json[]) {
+function requestFor(area: Area, messages: Json[], size: Size) {
   const [city, region] = area.name.split(",").map((s) => s.trim());
   return {
     model: MODEL,
@@ -187,10 +214,10 @@ function requestFor(area: Area, messages: Json[]) {
       {
         type: "web_search_20260209",
         name: "web_search",
-        max_uses: 15,
+        max_uses: size.searches,
         user_location: { type: "approximate", city, region, country: "US", timezone: area.time_zone },
       },
-      { type: "web_fetch_20260209", name: "web_fetch", max_uses: 15, max_content_tokens: 40000 },
+      { type: "web_fetch_20260209", name: "web_fetch", max_uses: size.fetches, max_content_tokens: size.pageTokens },
       SAVE_TOOL,
     ],
     messages,
@@ -200,7 +227,7 @@ function requestFor(area: Area, messages: Json[]) {
 const longDate = (date: Date, timeZone: string) =>
   date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone });
 
-async function firstMessage(tx: postgres.Sql, area: Area, topic: Topic) {
+async function firstMessage(tx: postgres.Sql, area: Area, topic: Topic, size: Size) {
   const now = new Date();
   const until = new Date(now.getTime() + topic.days * 86_400_000);
   // What's already known in this topic's categories, so the search goes after new things.
@@ -217,7 +244,8 @@ async function firstMessage(tx: postgres.Sql, area: Area, topic: Topic) {
     `Area: ${area.name}, and the towns around it, within about ${Math.round(area.radius_km)} km of downtown.\n` +
     `Today: ${longDate(now, area.time_zone)}. Times are local (${area.time_zone}).\n` +
     `Topic: ${topic.label}. ${topic.brief}\n` +
-    `Window: things that start from today through ${longDate(until, area.time_zone)}; for giveaways and deals, ones running on or after today.` +
+    `Window: things that start from today through ${longDate(until, area.time_zone)}; for giveaways and deals, ones running on or after today.\n` +
+    `How many: ${size.howMany}` +
     knownList
   );
 }
@@ -328,7 +356,17 @@ async function readResult(search: { id: number; round: number; messages: Json[] 
         'fetches', coalesce((usage ->> 'fetches')::bigint, 0) + ${usage.server_tool_use?.web_fetch_requests ?? 0})
     where id = ${search.id}`;
 
-  const save = (message.content as Json[]).find((b) => b.type === "tool_use" && b.name === "save_events");
+  const blocks = message.content as Json[];
+  const save = blocks.find((b) => b.type === "tool_use" && b.name === "save_events");
+  // For the function log: what the search did and how it ended, so a search that comes
+  // back empty can be explained.
+  console.log(JSON.stringify({
+    search: search.id,
+    round: search.round,
+    stop: message.stop_reason,
+    saved: Array.isArray(save?.input?.events) ? save.input.events.length : null,
+    trail: trailOf(blocks),
+  }));
   if (save && Array.isArray(save.input?.events)) {
     await sql`
       update public.found_searches set status = 'placing', found = ${sql.json(save.input.events)}, placed = 0,
@@ -359,51 +397,113 @@ async function readResult(search: { id: number; round: number; messages: Json[] 
   }
 }
 
+/**
+ * The web searches and page reads in a reply, each failure (server tools report theirs
+ * as an error_code in the result, not as a thrown error), and anything Claude wrote.
+ */
+function trailOf(blocks: Json[]): string[] {
+  const trail: string[] = [];
+  for (const block of blocks) {
+    if (block.type === "server_tool_use") {
+      trail.push(`${block.name}: ${String(block.input?.query ?? block.input?.url ?? "").slice(0, 140)}`);
+    } else if (block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result") {
+      if (block.content?.error_code) trail.push(`  failed: ${block.content.error_code}`);
+    } else if (block.type === "text" && String(block.text ?? "").trim()) {
+      trail.push(`text: ${String(block.text).trim().slice(0, 300)}`);
+    }
+  }
+  return trail;
+}
+
 // ---------------------------------------------------------------------------
 // 3. Placing what was saved
 // ---------------------------------------------------------------------------
 
 async function placeSaved(timeLeft: () => number) {
   let placed = 0;
+  let added = 0;
+  let duplicates = 0;
+  let capped = false;
   const searches = await sql`
-    select s.id, s.found, s.placed, r.area_id from public.found_searches s join public.found_runs r on r.id = s.run_id
+    select s.id, s.found, s.placed, r.id as run_id, r.area_id, r.mode
+    from public.found_searches s join public.found_runs r on r.id = s.run_id
     where s.status = 'placing' order by s.id`;
+  // One budget per run, shared by its searches and carried across this tick's searches.
+  const budgets = new Map<number, Budget>();
   for (const search of searches) {
     const area = await areaOf(sql, search.area_id);
     const events = (search.found ?? []) as FoundEvent[];
-    let index = search.placed as number;
-    const counts = { added: 0, duplicates: 0, skipped: 0 };
-    while (index < events.length && timeLeft() > 8_000) {
-      const event = events[index++];
-      let outcome = "skipped: unreadable";
-      try {
-        const spot = area && event?.title ? await placeEvent(sql, area, event) : null;
-        if (!spot) {
-          outcome = "skipped: no location";
-        } else {
+    let budget = budgets.get(search.run_id);
+    if (!budget) {
+      budget = budgetFor(await addedInRun(search.run_id), sizeOf(search.mode).maxEvents);
+      budgets.set(search.run_id, budget);
+    }
+
+    const result = await placeWithinBudget(
+      events,
+      search.placed as number,
+      budget,
+      () => timeLeft() > 8_000,
+      async (event, index) => {
+        try {
+          const spot = area && event?.title ? await placeEvent(sql, area, event) : null;
+          if (!spot) return "skipped: no location";
           const [row] = await sql`
             select private.found_save_event(${search.id}, ${area!.id},
               ${sql.json({ ...event, ...spot, venue_key: spot.venue_key ?? venueKey(area!.id, event) })}) as outcome`;
-          outcome = row.outcome;
+          return row.outcome as string;
+        } catch (error) {
+          console.error(`placing ${search.id}#${index}: ${error instanceof Error ? error.message : error}`);
+          return "skipped: unreadable";
         }
-      } catch (error) {
-        console.error(`placing ${search.id}#${index - 1}: ${error instanceof Error ? error.message : error}`);
-      }
-      if (outcome === "added") counts.added++;
-      else if (outcome === "duplicate") counts.duplicates++;
-      else counts.skipped++;
-      placed++;
-    }
-    const done = index >= events.length;
+      },
+    );
+    const { index, counts, capped: hitCap } = result;
+
+    // Capped: the rest of this search's events are dropped and the search is finished,
+    // because the run has no room for them however long it keeps trying.
+    const done = hitCap || index >= events.length;
     await sql`
       update public.found_searches set
         placed = ${index}, added = added + ${counts.added}, duplicates = duplicates + ${counts.duplicates},
         skipped = skipped + ${counts.skipped},
-        status = ${done ? "done" : "placing"}, found = case when ${done} then null else found end, updated_at = now()
+        status = ${done ? "done" : "placing"}, found = case when ${done} then null else found end,
+        error = case when ${hitCap} then 'capped' else error end, updated_at = now()
       where id = ${search.id}`;
+    placed += index - (search.placed as number);
+    added += counts.added;
+    duplicates += counts.duplicates;
+    // Full, whether or not this search had events left over: the run's other searches stop too.
+    if (hitCap || budget.left <= 0) {
+      capped = true;
+      await stopAtCap(search.run_id);
+    }
     if (!done) break;
   }
-  return placed;
+  return { placed, events_added: added, duplicates, capped };
+}
+
+/** How many events a run has inserted so far, from its searches' own counters. */
+async function addedInRun(runId: number) {
+  const [row] = await sql`
+    select coalesce(sum(s.added), 0)::int as added from public.found_searches s where s.run_id = ${runId}`;
+  return row.added as number;
+}
+
+/**
+ * The run is full: finish its other searches. They're done, not failed: nothing went
+ * wrong with them, there's just nowhere left to put what they'd find, and a Claude call
+ * for that is money burnt. One that's already in a batch is finished too, and that
+ * batch's result for it is never read.
+ */
+async function stopAtCap(runId: number) {
+  const stopped = await sql`
+    update public.found_searches set
+      status = 'done', error = coalesce(error, 'capped'), found = null, messages = null, updated_at = now()
+    where run_id = ${runId} and status not in ('done', 'failed')
+    returning id`;
+  if (stopped.length > 0) console.log(`run ${runId} is full: ${stopped.length} searches stopped`);
+  return stopped.length;
 }
 
 async function finishRuns() {

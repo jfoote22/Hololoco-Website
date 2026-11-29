@@ -2240,10 +2240,92 @@ where bucket_id = 'uploads' and name like 'f1f1f1f1-0000-4000-8000-000000000031/
 
 select set_config('storage.allow_delete_query', 'false', false);
 
+-- ===== The event finder ===================================================
+-- These switch the finder's mode, so the mode it had goes back at the end. The runs
+-- they start are deleted before the file ends, so the Edge Function never sees them.
+select set_config('t.found_mode', private.finder_mode(), false);
+select set_config('t.found_max_run', coalesce((select max(id) from public.found_runs), 0)::text, false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-4000-8000-000000000001","role":"authenticated"}', false);
+do $$ begin
+  begin
+    perform public.run_finder('austin');
+    insert into perm_test.results (test, passed, detail) values ('only staff can start a search', false, 'search started');
+  exception when raise_exception then
+    insert into perm_test.results (test, passed, detail) values ('only staff can start a search', sqlerrm = 'not_allowed', sqlerrm);
+  end;
+  begin
+    perform private.set_finder_mode('live');
+    insert into perm_test.results (test, passed, detail) values ('people cannot switch the finder', false, 'switched');
+  exception when insufficient_privilege then
+    insert into perm_test.results (test, passed, detail) values ('people cannot switch the finder', true, sqlerrm);
+  end;
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+select private.set_finder_mode('off');
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"eeeeeeee-0000-4000-8000-000000000005","role":"authenticated"}', false);
+do $$ begin
+  perform public.run_finder('austin');
+  insert into perm_test.results (test, passed, detail) values ('staff cannot search while the finder is off', false, 'search started');
+exception when raise_exception then
+  insert into perm_test.results (test, passed, detail) values ('staff cannot search while the finder is off', sqlerrm = 'finder_off', sqlerrm);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+select private.found_daily();
+insert into perm_test.results (test, passed, detail)
+select 'the morning job starts nothing while the finder is off', count(*) = 0, count(*)::text
+from public.found_runs where id > current_setting('t.found_max_run')::bigint;
+
+-- Test mode, with five found events waiting for staff.
+select private.set_finder_mode('test');
+select private.found_save_event(null, 'austin', jsonb_build_object(
+  'title', 'Perm test ' || w, 'category', 'music', 'venue_key', 'perm-test-' || w,
+  'starts', to_char((now() at time zone 'America/Chicago') + interval '3 days', 'YYYY-MM-DD"T"HH24:MI'),
+  'lat', 30.2672 + n * 0.01, 'lng', -97.7431))
+from unnest(array['alpha', 'bravo', 'charlie', 'delta', 'echo']) with ordinality as t(w, n);
+select private.found_daily();
+insert into perm_test.results (test, passed, detail)
+select 'in test mode the morning job waits while 5 found events are waiting',
+       count(*) = 0 and (select count(*) from public.found_events e
+                         where e.title like 'Perm test %' and e.status = 'pending') = 5,
+       count(*)::text
+from public.found_runs where id > current_setting('t.found_max_run')::bigint;
+delete from public.found_events where title like 'Perm test %' and search_id is null;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"eeeeeeee-0000-4000-8000-000000000005","role":"authenticated"}', false);
+do $$ begin
+  perform set_config('t.found_run', public.run_finder('austin') ->> 'runId', false);
+exception when raise_exception then
+  perform set_config('t.found_run', sqlerrm, false);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+insert into perm_test.results (test, passed, detail)
+select 'a staff search in test mode is a test run, and switches the finder''s tick on',
+       coalesce((select r.mode = 'test' and r.all_topics from public.found_runs r
+                 where r.id::text = current_setting('t.found_run')), false)
+       and coalesce((select j.active from cron.job j where j.jobname = 'found-tick'), false),
+       current_setting('t.found_run');
+
+delete from public.found_runs where id > current_setting('t.found_max_run')::bigint;
+select private.found_tick();
+insert into perm_test.results (test, passed, detail)
+select 'the tick switches itself off once no search is open', not j.active, j.active::text
+from cron.job j where j.jobname = 'found-tick';
+
+select private.set_finder_mode(current_setting('t.found_mode'));
+
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 232, count(*)::text || ' of 232'
+select 'every test recorded a result', count(*) = 239, count(*)::text || ' of 239'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================

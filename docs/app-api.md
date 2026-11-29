@@ -48,7 +48,7 @@ player's **sight** (300 m to start, 300 m for visitors; add-ons can raise it), a
 Returns:
 
 - `drops`: drops within the radius, nearest first, up to 200. Each is a drop
-  plus `distance` (metres), `captured` (this player has captured it before),
+  plus `distance` (metres), `captured` (this player has one from it, or had one and used it; not if they threw it away),
   `mine` (the player posted it), `quest` (`id`, `name`, `position`,
   `stageCount`, if it's a quest stage) and `events` (`id`, `title`,
   `position` for each live event it's a stop of).
@@ -77,7 +77,9 @@ The player captures a drop where they're standing. Pass the phone's position and
 its horizontal accuracy in metres. It gives a new item when there's one to give
 (an offer in stock and under its per-person limit; any other drop once), and
 moves the player on in the drop's quest and any event it's a stop of.
-Capturing something again still counts for a quest or event.
+Capturing something again still counts for a quest or event. Something the
+player threw away can be captured again (no XP the second time); what they still
+have from it (held, left on the map, redeemed or traded) counts toward the limit.
 
 Returns `item` (the new item, or null), `xp` and `points` earned by this
 capture, `quest` (`id`, `stage`, `stageCount`, `completed`) if it moved on,
@@ -104,7 +106,7 @@ Errors:
 | `limit_captures` | 100 captures in a day. |
 | `quest_locked` | A later quest stage, before the one before it is done. |
 | `sold_out` | The offer has run out. |
-| `already_captured` | Captured before, as many times as allowed, and nothing new to count. |
+| `already_captured` | They have it (or had and used it) as many times as allowed, and nothing new to count. |
 | `bag_full` | The bag holds its limit (10 to start). Redeem, leave or throw something away first. |
 
 ## The inventory
@@ -133,6 +135,15 @@ Errors: `item_not_found`, `item_not_available` (not held), `not_tradeable`,
 
 Picks up an item left on the map (5 XP, unless it was their own). Errors:
 `not_available`, `too_far`, `location_unclear`.
+
+### `take_back_drop(drop_id, lat, lng, accuracy_m = 10)`
+
+Picks the player's own drop (a message or 3D object) back up where it is: it
+goes in their bag as an item and off the map. The drop is paused, not deleted,
+so it stays in Your drops on the website. Returns `item`, `xp` (0) and `player`.
+Errors: `not_available` (not theirs, or not on the map), `own_offer` (offers
+are run from the website), `drop_in_use` (a stop in a live quest or event),
+`too_far`, `location_unclear`, `bag_full`.
 
 ## Redeeming an offer
 

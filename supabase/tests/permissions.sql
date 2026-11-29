@@ -2032,6 +2032,65 @@ select 'an item nobody picks up goes back to whoever left it',
        owner_id = 'f3f3f3f3-0000-4000-8000-000000000033' and status = 'held', status
 from public.inventory where id = current_setting('t.i5')::uuid;
 
+-- Picking things up again: your own drop back off the map, and what you threw away.
+select set_config('t.mine', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.001), false);
+select set_config('t.again', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0008), false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f1f1f1f1-0000-4000-8000-000000000031","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('picking your own drop back up needs you to be there',
+    format('select public.take_back_drop(%L, 61.01, -30.0, 5)', current_setting('t.mine')), 'too_far');
+  perform perm_test.expect('your own offers stay on the map',
+    format('select public.take_back_drop(%L, 61.0002, -30.0, 5)', current_setting('t.o2')), 'own_offer');
+  v_json := public.take_back_drop(current_setting('t.mine'), 61.001, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('your own drop can be picked back up: into your bag and off the map, for no XP',
+          v_json -> 'item' ->> 'status' = 'held' and v_json -> 'item' ->> 'kind' = 'object' and (v_json ->> 'xp')::int = 0
+          and exists (select 1 from public.my_inventory() j where j ->> 'id' = v_json -> 'item' ->> 'id')
+          and public.public_drop(current_setting('t.mine')) is null
+          and exists (select 1 from public.my_drops() j where j ->> 'id' = current_setting('t.mine') and (j ->> 'paused')::boolean),
+          v_json::text);
+  perform perm_test.expect('a drop picked back up is gone from the map',
+    format('select public.take_back_drop(%L, 61.001, -30.0, 5)', current_setting('t.mine')), 'not_available');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors can''t pick drops back up',
+    format('select public.take_back_drop(%L, 61.0004, -30.0, 5)', current_setting('t.ob1')), 'permission denied%');
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_first jsonb; v_again jsonb;
+begin
+  perform perm_test.expect('only the one who made a drop can pick it back up',
+    format('select public.take_back_drop(%L, 61.0004, -30.0, 5)', current_setting('t.ob1')), 'not_available');
+  v_first := public.capture(current_setting('t.again'), 61.0008, -30.0, 5);
+  perform public.discard_item((v_first -> 'item' ->> 'id')::uuid);
+  insert into perm_test.results (test, passed, detail)
+  values ('something thrown away shows as not captured nearby',
+          (select (x ->> 'captured')::boolean from jsonb_array_elements(public.app_nearby(61.0008, -30.0, 100) -> 'drops') x
+           where x ->> 'id' = current_setting('t.again')) = false, null);
+  v_again := public.capture(current_setting('t.again'), 61.0008, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('something thrown away can be captured again, with XP only the first time',
+          (v_first ->> 'xp')::int = 10 and (v_again ->> 'xp')::int = 0 and v_again -> 'item' ->> 'status' = 'held'
+          and (select (x ->> 'captured')::boolean from jsonb_array_elements(public.app_nearby(61.0008, -30.0, 100) -> 'drops') x
+               where x ->> 'id' = current_setting('t.again')), v_again::text);
+  perform perm_test.expect('while you have it, it can''t be captured again',
+    format('select public.capture(%L, 61.0008, -30.0, 5)', current_setting('t.again')), 'already_captured');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
 insert into perm_test.results (test, passed, detail)
 values ('levels need 100 XP, then 300, then 600',
         public.level_for(0) = 1 and public.level_for(99) = 1 and public.level_for(100) = 2 and public.level_for(299) = 2
@@ -2325,7 +2384,7 @@ select private.set_finder_mode(current_setting('t.found_mode'));
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 239, count(*)::text || ' of 239'
+select 'every test recorded a result', count(*) = 248, count(*)::text || ' of 248'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================

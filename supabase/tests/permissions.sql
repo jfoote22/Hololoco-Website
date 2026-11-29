@@ -2091,6 +2091,84 @@ end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
 
+-- Mock locations and test mode. T is a tester; P2 isn't.
+insert into auth.users (id, aud, role, email) values
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'authenticated', 'authenticated', 'p6@example.invalid');
+update public.profiles set display_name = 'Play Tester 6', adult_confirmed_at = now()
+where id = 'f6f6f6f6-0000-4000-8000-000000000036';
+select set_config('t.m0', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0010), false);
+select set_config('t.m1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0012), false);
+select set_config('t.m2', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0014), false);
+select set_config('t.m3', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0016), false);
+select set_config('t.jump1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 62.5), false);
+select set_config('t.jump2', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 62.6), false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('players can''t capture with a mock location',
+    format('select public.capture(%L, 61.0010, -30.0, 5, true)', current_setting('t.m0')), 'mock_location');
+  v_json := public.capture(current_setting('t.m0'), 61.0010, -30.0, 5, false);
+  perform perm_test.expect('players can''t leave things with a mock location',
+    format('select public.drop_item(%L, 61.0010, -30.0, true)', v_json -> 'item' ->> 'id'), 'mock_location');
+  perform perm_test.expect('only testers can turn on test mode', 'select public.set_test_mode(true)', 'not_tester');
+  insert into perm_test.results (test, passed, detail)
+  values ('my_player says you aren''t a tester',
+          (public.my_player() ->> 'tester')::boolean = false and (public.my_player() ->> 'testMode')::boolean = false
+          and public.my_player() ->> 'handle' = 'player_one', public.my_player()::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors can''t turn on test mode', 'select public.set_test_mode(true)', 'permission denied%');
+end $$;
+reset role;
+
+insert into private.testers (user_id) values ('f6f6f6f6-0000-4000-8000-000000000036');
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  insert into perm_test.results (test, passed, detail)
+  values ('a tester starts with test mode off',
+          (public.my_player() ->> 'tester')::boolean and not (public.my_player() ->> 'testMode')::boolean, public.my_player()::text);
+  perform perm_test.expect('with test mode off, a tester can''t use a mock location either',
+    format('select public.capture(%L, 61.0012, -30.0, 5, true)', current_setting('t.m1')), 'mock_location');
+
+  v_json := public.set_test_mode(true);
+  perform public.capture(current_setting('t.m1'), 61.0012, -30.0, 5, true);
+  perform public.capture(current_setting('t.jump1'), 62.5, -30.0, 5, true);
+  insert into perm_test.results (test, passed, detail)
+  values ('in test mode, a tester can use a mock location and jump from place to place',
+          (v_json ->> 'testMode')::boolean
+          and (select count(*) from public.my_inventory() j
+               where j ->> 'dropId' in (current_setting('t.m1'), current_setting('t.jump1'))) = 2, v_json::text);
+
+  v_json := public.set_test_mode(false);
+  perform public.capture(current_setting('t.m2'), 61.0014, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('test-mode captures leave the last place alone, so turning it off doesn''t trip the speed check',
+          not (v_json ->> 'testMode')::boolean
+          and exists (select 1 from public.my_inventory() j where j ->> 'dropId' = current_setting('t.m2')), v_json::text);
+  perform perm_test.expect('with test mode off, a tester gets the speed check like everyone',
+    format('select public.capture(%L, 62.6, -30.0, 5)', current_setting('t.jump2')), 'moving_too_fast');
+  perform perm_test.expect('with test mode off, a tester can''t pick things up with a mock location',
+    format('select public.pick_up_item(%L, 61.0016, -30.0, 5, true)', gen_random_uuid()), 'mock_location');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'the last place is where the tester really was',
+       round(last_lat::numeric, 4) = 61.0014, last_lat::text
+from public.player_stats where user_id = 'f6f6f6f6-0000-4000-8000-000000000036';
+
 insert into perm_test.results (test, passed, detail)
 values ('levels need 100 XP, then 300, then 600',
         public.level_for(0) = 1 and public.level_for(99) = 1 and public.level_for(100) = 2 and public.level_for(299) = 2
@@ -2384,7 +2462,7 @@ select private.set_finder_mode(current_setting('t.found_mode'));
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 248, count(*)::text || ' of 248'
+select 'every test recorded a result', count(*) = 260, count(*)::text || ' of 260'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -2400,7 +2478,8 @@ delete from auth.users where id in (
   'a5a5a5a5-0000-4000-8000-000000000015', 'b1b1b1b1-0000-4000-8000-000000000021',
   'b2b2b2b2-0000-4000-8000-000000000022', 'f1f1f1f1-0000-4000-8000-000000000031',
   'f2f2f2f2-0000-4000-8000-000000000032', 'f3f3f3f3-0000-4000-8000-000000000033',
-  'f4f4f4f4-0000-4000-8000-000000000034', 'f5f5f5f5-0000-4000-8000-000000000035');
+  'f4f4f4f4-0000-4000-8000-000000000034', 'f5f5f5f5-0000-4000-8000-000000000035',
+  'f6f6f6f6-0000-4000-8000-000000000036');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

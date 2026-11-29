@@ -71,10 +71,11 @@ Errors: `bad_location`.
 
 ## Capturing
 
-### `capture(drop_id, lat, lng, accuracy_m = 10)`
+### `capture(drop_id, lat, lng, accuracy_m = 10, mock = false)`
 
-The player captures a drop where they're standing. Pass the phone's position and
-its horizontal accuracy in metres. It gives a new item when there's one to give
+The player captures a drop where they're standing. Pass the phone's position,
+its horizontal accuracy in metres, and `mock`: true when the position comes from
+a mock-location app (see Mock locations and testers). It gives a new item when there's one to give
 (an offer in stock and under its per-person limit; any other drop once), and
 moves the player on in the drop's quest and any event it's a stop of.
 Capturing something again still counts for a quest or event. Something the
@@ -102,7 +103,8 @@ Errors:
 | `not_available` | Not on the map now (paused, outside its hours, taken down), or not showing for this player today. |
 | `own_drop` | Businesses can't capture their own drops. |
 | `too_far` | More than about 40 m away (up to 70 m with poor accuracy). |
-| `moving_too_fast` | Faster than 250 km/h since their last capture. |
+| `mock_location` | The position is from a mock-location app (a tester in test mode is let through). |
+| `moving_too_fast` | Faster than 250 km/h since their last capture, which counts for an hour (skipped for a tester in test mode). |
 | `limit_captures` | 100 captures in a day. |
 | `quest_locked` | A later quest stage, before the one before it is done. |
 | `sold_out` | The offer has run out. |
@@ -124,26 +126,26 @@ Each item: `id`, `kind`, `rarity`, `title`, `status` (`held`, `dropped`,
 
 Throws an item away. An offer goes back in its business's stock.
 
-### `drop_item(item_id, lat, lng)`
+### `drop_item(item_id, lat, lng, mock = false)`
 
 Leaves an item on the map where the player is, for anyone to pick up. If nobody
 does within 7 days it comes back to them. A player can have 20 out at once.
-Errors: `item_not_found`, `item_not_available` (not held), `not_tradeable`,
-`limit_dropped`.
+Errors: `item_not_found`, `item_not_available` (not held), `mock_location`,
+`not_tradeable`, `limit_dropped`.
 
-### `pick_up_item(item_id, lat, lng, accuracy_m = 10)`
+### `pick_up_item(item_id, lat, lng, accuracy_m = 10, mock = false)`
 
 Picks up an item left on the map (5 XP, unless it was their own). Errors:
-`not_available`, `too_far`, `location_unclear`.
+`not_available`, `too_far`, `location_unclear`, `mock_location`.
 
-### `take_back_drop(drop_id, lat, lng, accuracy_m = 10)`
+### `take_back_drop(drop_id, lat, lng, accuracy_m = 10, mock = false)`
 
 Picks the player's own drop (a message or 3D object) back up where it is: it
 goes in their bag as an item and off the map. The drop is paused, not deleted,
 so it stays in Your drops on the website. Returns `item`, `xp` (0) and `player`.
 Errors: `not_available` (not theirs, or not on the map), `own_offer` (offers
 are run from the website), `drop_in_use` (a stop in a live quest or event),
-`too_far`, `location_unclear`, `bag_full`.
+`too_far`, `location_unclear`, `mock_location`, `bag_full`.
 
 ## Redeeming an offer
 
@@ -212,11 +214,27 @@ from `app_nearby`, and open one with `public_event(event_id)`: `title`,
 
 `my_player()`: `handle`, `name`, `xp`, `points`, `level`, `levelXp` (XP the
 level started at), `nextLevelXp`, `captures`, `sightMetres`, `bagSlots`,
-`bagUsed`, `questsDone`, `eventsDone`.
+`bagUsed`, `questsDone`, `eventsDone`, `tester` and `testMode` (only here: the
+`player` other calls return leaves them out).
 
 The bag holds `bagSlots` items at once (10 to start): capturing, picking up, an
 event reward and accepting a trade all answer `bag_full` when there's no room
 (`their_bag_full` when the other player has none).
+
+## Mock locations and testers
+
+The app checks whether Android's position comes from a mock-location app and
+passes `mock` to `capture`, `pick_up_item`, `take_back_drop` and `drop_item`.
+With `mock` true they answer `mock_location`, so nobody plays from a place
+they aren't.
+
+A tester can. Testers are accounts in `private.testers`, which only the
+database owner can add to (in the SQL editor:
+`insert into private.testers (user_id) values ('<account id>')`). A tester
+turns test mode on and off with `set_test_mode(enabled)`, which returns
+`my_player` (`not_tester` for anyone else). With it on, their mock position is
+accepted and the 250 km/h check is skipped, and their captures don't move the
+place that check measures from. With it off they play exactly like everyone.
 
 ## Posting from the app
 

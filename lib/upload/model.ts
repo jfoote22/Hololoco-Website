@@ -1,11 +1,16 @@
 // Turns a GLB or FBX (plus any texture files chosen with it) into a small GLB for
-// the map: static, standard materials, textures capped, 1 m across, centred and
+// the map and the app: standard materials, textures capped, 1 m across, centred and
 // on the ground, simplified to the triangle budget, with a thumbnail.
+//
+// A model with an animation keeps it: its skeleton (skin) and its first animation,
+// which the app plays on a loop in AR. The website's map (Mapbox) ignores skins and
+// animations, so there it stands still in its rest pose, as a model without one does.
+// Lights, cameras and morph targets are dropped.
 // Runs in the browser; load it with a dynamic import, it's large.
 
 import { Primitive, VertexLayout, WebIO, type Document, type Transform } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
-import { compactPrimitive, dedup, prune, simplify, weld } from "@gltf-transform/functions";
+import { compactPrimitive, dedup, prune, resample, simplify, weld } from "@gltf-transform/functions";
 import { MeshoptSimplifier } from "meshoptimizer";
 import * as THREE from "three";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
@@ -32,10 +37,13 @@ export async function processModel(files: File[], progress: Progress): Promise<P
   const format = main.name.toLowerCase().endsWith(".fbx") ? "fbx" : "glb";
 
   progress("Reading the model…");
-  const { root, missing } = await load(main, format, files.filter((f) => f !== main), progress);
+  const { root, animations, missing } = await load(main, format, files.filter((f) => f !== main), progress);
 
   progress("Preparing it for the map…");
-  prepare(root);
+  const picked = pickAnimation(root, animations);
+  prepare(root, picked !== null);
+  if (picked) restAtFirstFrame(root, picked);
+  const motion = picked && withoutSkinnedMeshTracks(root, picked);
   const holder = normalize(root);
   const originalTriangles = countTriangles(holder);
   if (originalTriangles === 0) throw new UploadError("That file has no shapes in it to show.");
@@ -49,6 +57,7 @@ export async function processModel(files: File[], progress: Progress): Promise<P
       binary: true,
       onlyVisible: true,
       maxTextureSize: uploadLimits.textureSide,
+      animations: motion ? [motion] : [],
     })) as ArrayBuffer,
   );
 
@@ -66,6 +75,14 @@ export async function processModel(files: File[], progress: Progress): Promise<P
   progress("Making a preview…");
   const thumbnail = await renderThumbnail(glb);
 
+  const notes: string[] = [];
+  if (missing.length)
+    notes.push(`These textures weren't included, so parts may look plain: ${missing.join(", ")}. Choose them together with the model.`);
+  if (motion)
+    notes.push(
+      `Its animation (${motion.duration.toFixed(1)} s) plays on a loop in the Hololoco app. The map here shows it standing still.` +
+        (animations.length > 1 ? ` It has ${animations.length} animations; only the first is kept.` : ""),
+    );
   return {
     kind: "model",
     glb: new Blob([glb as Uint8Array<ArrayBuffer>], { type: "model/gltf-binary" }),
@@ -74,10 +91,26 @@ export async function processModel(files: File[], progress: Progress): Promise<P
     originalTriangles,
     sourceName: main.name,
     sourceFormat: format,
-    notes: missing.length
-      ? [`These textures weren't included, so parts may look plain: ${missing.join(", ")}. Choose them together with the model.`]
-      : [],
+    notes,
   };
+}
+
+/**
+ * The animation to keep: the first one that moves something in the model. Tracks for
+ * morph targets (dropped) and for parts that aren't there are left out.
+ */
+function pickAnimation(root: THREE.Object3D, clips: THREE.AnimationClip[]): THREE.AnimationClip | null {
+  for (const clip of clips) {
+    const tracks = clip.tracks.filter((track) => {
+      const binding = THREE.PropertyBinding.parseTrackName(track.name);
+      return binding.propertyName !== "morphTargetInfluences" && THREE.PropertyBinding.findNode(root, binding.nodeName) != null;
+    });
+    if (tracks.length === 0 || !(clip.duration > 0)) continue;
+    const kept = new THREE.AnimationClip(clip.name || "animation", clip.duration, tracks);
+    kept.optimize();
+    return kept;
+  }
+  return null;
 }
 
 /** Load with three.js. Texture files chosen alongside are matched by file name. */
@@ -112,11 +145,15 @@ async function load(main: File, format: "glb" | "fbx", extras: File[], progress:
   const buffer = await main.arrayBuffer();
   progress(`Opening ${main.name}…`);
   let root: THREE.Object3D;
+  let animations: THREE.AnimationClip[];
   try {
     if (format === "glb") {
-      root = (await new GLTFLoader(manager).parseAsync(buffer, "")).scene;
+      const gltf = await new GLTFLoader(manager).parseAsync(buffer, "");
+      root = gltf.scene;
+      animations = gltf.animations;
     } else {
       root = new FBXLoader(manager).parse(buffer, "");
+      animations = root.animations;
     }
   } catch (error) {
     console.warn("Couldn't read the model:", error);
@@ -133,11 +170,15 @@ async function load(main: File, format: "glb" | "fbx", extras: File[], progress:
     await Promise.race([settled, new Promise((r) => setTimeout(r, 20_000))]);
   }
   for (const url of byName.values()) URL.revokeObjectURL(url);
-  return { root, missing: [...missing] };
+  return { root, animations: animations ?? [], missing: [...missing] };
 }
 
-/** Static meshes with standard materials only: no lights, cameras, skins, morphs or animation. */
-function prepare(root: THREE.Object3D) {
+/**
+ * Meshes with standard materials only: no lights, cameras or morph targets. With an
+ * animation to keep, skinned meshes stay skinned so it can move them; without one,
+ * they become plain meshes in their rest pose.
+ */
+function prepare(root: THREE.Object3D, keepSkins: boolean) {
   const drop: THREE.Object3D[] = [];
   const swaps: [THREE.Object3D, THREE.Mesh][] = [];
   root.traverse((object) => {
@@ -148,10 +189,13 @@ function prepare(root: THREE.Object3D) {
       const mesh = object as THREE.Mesh;
       const geometry = mesh.geometry;
       geometry.morphAttributes = {};
-      geometry.deleteAttribute("skinIndex");
-      geometry.deleteAttribute("skinWeight");
+      const skinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh === true;
+      if (!(skinned && keepSkins)) {
+        geometry.deleteAttribute("skinIndex");
+        geometry.deleteAttribute("skinWeight");
+      }
       const material = Array.isArray(mesh.material) ? mesh.material.map(toStandard) : toStandard(mesh.material);
-      if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+      if (skinned && !keepSkins) {
         // Keep the shape in its rest pose as a plain mesh.
         const plain = new THREE.Mesh(geometry, material);
         plain.name = mesh.name;
@@ -209,6 +253,111 @@ function toStandard(material: THREE.Material): THREE.Material {
   if (out.map && opaque) out.map.userData.mimeType = "image/jpeg";
   if (out.emissiveMap) out.emissiveMap.userData.mimeType = "image/jpeg";
   return out;
+}
+
+/**
+ * Makes the animation's first frame the model's resting shape. A skeleton's resting pose
+ * isn't always the shape the model was made in (some exports lie it on its back until the
+ * animation stands it up), and everything that reads the shape without playing the
+ * animation sees the resting pose: the size and centring here, the thumbnail, and the
+ * website's map, which draws the mesh's own vertices and ignores the skeleton. So each
+ * skinned mesh's vertices move to where the first frame puts them, and the skeleton is
+ * bound again there; the animation then plays exactly as before.
+ */
+function restAtFirstFrame(root: THREE.Object3D, clip: THREE.AnimationClip) {
+  const mixer = new THREE.AnimationMixer(root);
+  mixer.clipAction(clip).play();
+  mixer.setTime(0); // the action is left playing: stopping it would put the old pose back
+  root.updateMatrixWorld(true);
+
+  // Some exports (Cascadeur's) key a skinned mesh's own transform in the animation instead
+  // of giving it in the bind pose: its 100x scale, while the skeleton is at 100x throughout.
+  // three.js then binds the skin to a mesh a hundredth the size of its bones, and every
+  // joint swings the mesh about a pivot far off, tearing it apart; glTF and Unity ignore a
+  // skinned mesh's own transform. Where the animation puts the mesh is where it belongs,
+  // so bind it there.
+  for (const mesh of skinnedMeshesAnimated(root, clip)) {
+    mesh.bindMatrix.copy(mesh.matrixWorld);
+    mesh.bindMatrixInverse.copy(mesh.matrixWorld).invert();
+  }
+
+  // Where the pose puts each vertex, worked out for every mesh before any is bound again
+  // (meshes can share a skeleton).
+  const posed: [THREE.SkinnedMesh, Float32Array, Float32Array | null][] = [];
+  root.traverse((object) => {
+    const mesh = object as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh) return;
+    const geometry = mesh.geometry;
+    const position = geometry.getAttribute("position");
+    const normal = geometry.getAttribute("normal");
+    const skinIndex = geometry.getAttribute("skinIndex");
+    const skinWeight = geometry.getAttribute("skinWeight");
+    if (!position || !skinIndex || !skinWeight) return;
+    const positions = new Float32Array(position.count * 3);
+    const normals = normal ? new Float32Array(normal.count * 3) : null;
+    const bones = mesh.skeleton.bones.map((bone, i) =>
+      new THREE.Matrix4().multiplyMatrices(mesh.bindMatrixInverse, bone.matrixWorld).multiply(mesh.skeleton.boneInverses[i]).multiply(mesh.bindMatrix),
+    );
+    const skin = new THREE.Matrix4();
+    const term = new THREE.Matrix4();
+    const v = new THREE.Vector3();
+    const turn = new THREE.Matrix3();
+    for (let i = 0; i < position.count; i++) {
+      skin.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      let total = 0;
+      for (let k = 0; k < 4; k++) {
+        const weight = skinWeight.getComponent(i, k);
+        const bone = bones[skinIndex.getComponent(i, k)];
+        if (!weight || !bone) continue;
+        term.copy(bone).multiplyScalar(weight);
+        for (let e = 0; e < 16; e++) skin.elements[e] += term.elements[e];
+        total += weight;
+      }
+      if (total === 0) skin.identity();
+      v.fromBufferAttribute(position, i).applyMatrix4(skin).toArray(positions, i * 3);
+      if (normal && normals) v.fromBufferAttribute(normal, i).applyMatrix3(turn.setFromMatrix4(skin)).normalize().toArray(normals, i * 3);
+    }
+    posed.push([mesh, positions, normals]);
+  });
+
+  for (const [mesh, positions, normals] of posed) {
+    const geometry = mesh.geometry;
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    if (normals) geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
+    geometry.deleteAttribute("tangent");
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+  }
+  // Bound again in this pose: each bone's inverse is now its place in it.
+  for (const [mesh] of posed) {
+    mesh.bind(mesh.skeleton);
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+  }
+}
+
+/** The skinned meshes whose own transform the animation moves. */
+function skinnedMeshesAnimated(root: THREE.Object3D, clip: THREE.AnimationClip): THREE.SkinnedMesh[] {
+  const found = new Set<THREE.SkinnedMesh>();
+  for (const track of clip.tracks) {
+    const node = THREE.PropertyBinding.findNode(root, THREE.PropertyBinding.parseTrackName(track.name).nodeName) as THREE.SkinnedMesh | null;
+    if (node?.isSkinnedMesh) found.add(node);
+  }
+  return [...found];
+}
+
+/**
+ * The animation as it's kept: without tracks on skinned meshes' own transforms, which glTF
+ * ignores (their place in the first frame is in the model now).
+ */
+function withoutSkinnedMeshTracks(root: THREE.Object3D, clip: THREE.AnimationClip): THREE.AnimationClip {
+  const meshes = new Set<THREE.Object3D>(skinnedMeshesAnimated(root, clip));
+  if (meshes.size === 0) return clip;
+  const tracks = clip.tracks.filter(
+    (track) =>
+      !meshes.has(THREE.PropertyBinding.findNode(root, THREE.PropertyBinding.parseTrackName(track.name).nodeName) as THREE.Object3D),
+  );
+  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
 }
 
 /** 1 m across at its widest, centred, sitting on the ground, like the ready-made objects. */
@@ -356,7 +505,8 @@ async function shrink(bytes: Uint8Array): Promise<{ glb: Uint8Array; triangles: 
     triangles = best.triangles;
   }
 
-  await doc.transform(prune());
+  // An animation keeps only the keyframes that change its motion.
+  await doc.transform(resample(), prune());
   shortIndices(doc);
   if (largestPrimitive(doc) > MAX_VERTICES)
     throw new UploadError("One part of it is still too detailed for the map. Try a simpler model.");

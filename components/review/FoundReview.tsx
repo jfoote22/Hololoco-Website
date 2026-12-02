@@ -362,7 +362,12 @@ export function FoundReview({ api = foundApi }: { api?: FoundApi }) {
     setBusy(true);
     try {
       await api.runFinder();
-      setNotice({ text: "The finder is searching every topic. New events show up here as it finishes, usually within the hour." });
+      setNotice({
+        text:
+          queue?.finder.mode === "test"
+            ? "The finder is searching one topic for up to 10 events. They show up here as it finishes, usually within half an hour."
+            : "The finder is searching every topic. New events show up here as it finishes, usually within the hour.",
+      });
       setVersion((v) => v + 1);
     } catch (error) {
       setNotice({ text: (error as Error).message });
@@ -597,7 +602,9 @@ export function FoundReview({ api = foundApi }: { api?: FoundApi }) {
           {filtered
             ? "Nothing matches these filters."
             : status === "pending"
-              ? "Nothing waiting. The finder looks again every morning."
+              ? queue.finder.mode === "off"
+                ? "Nothing waiting. The finder is switched off."
+                : "Nothing waiting. The finder looks again every morning."
               : status === "approved"
                 ? "Nothing from the finder is on the map right now."
                 : "Nothing declined."}
@@ -840,6 +847,14 @@ function Details(props: DetailsProps) {
   );
 }
 
+/** When the finder searches, in each of its modes (private.found_daily in the database). */
+const schedule: Record<FinderState["mode"], string> = {
+  off: "The finder is switched off.",
+  test:
+    "Test mode: each morning it looks for up to 10 events in one topic, and skips the morning while 5 or more are waiting here.",
+  live: "It searches again every morning.",
+};
+
 /** How the finder is doing: when it last searched, what it found and cost, and a button to search now. */
 function Finder({ finder, busy, onRun }: { finder: FinderState; busy: boolean; onRun: () => void }) {
   const run = finder.lastRun;
@@ -865,10 +880,10 @@ function Finder({ finder, busy, onRun }: { finder: FinderState; busy: boolean; o
       ) : run ? (
         <p>
           Last searched {timeAgo(run.finishedAt ?? run.createdAt)}: {added} new
-          {searches.length > 0 && ` from ${searches.length} topic${searches.length === 1 ? "" : "s"}`}. It searches again every morning.
+          {searches.length > 0 && ` from ${searches.length} topic${searches.length === 1 ? "" : "s"}`}. {schedule[finder.mode]}
         </p>
       ) : (
-        <p>The finder searches every morning.</p>
+        <p>{schedule[finder.mode]}</p>
       )}
       {failed.length > 0 && !finder.running && (
         <details className="text-muted">
@@ -884,7 +899,12 @@ function Finder({ finder, busy, onRun }: { finder: FinderState; busy: boolean; o
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[13px] text-muted">About ${(finder.costCents30Days / 100).toFixed(2)} in the last 30 days</span>
-        <button type="button" className={`${textButton} min-h-9`} disabled={busy || finder.running} onClick={onRun}>
+        <button
+          type="button"
+          className={`${textButton} min-h-9`}
+          disabled={busy || finder.running || finder.mode === "off"}
+          onClick={onRun}
+        >
           {finder.running ? "Searching…" : "Search now"}
         </button>
       </div>

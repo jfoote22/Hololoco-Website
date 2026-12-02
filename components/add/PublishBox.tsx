@@ -8,6 +8,8 @@ import { useEffect, useState } from "react";
 import { SignIn } from "@/components/auth/SignIn";
 import { useSession } from "@/components/auth/session";
 import { inputClass, labelClass, primaryButton, secondaryButton } from "@/components/ui";
+import { setCollectible, unsetCollectible } from "@/lib/collections";
+import { addTrailStop } from "@/lib/trails";
 import { getProfile, getStanding, saveDrop, saveProfile, type Profile, type Standing } from "@/lib/drops/mine";
 import type { Review } from "@/lib/drops/types";
 import { findUpload } from "@/lib/upload/store";
@@ -23,6 +25,7 @@ export function PublishBox({
   onBack,
   onProblem,
   onUploaded,
+  onSaved,
   onPublished,
 }: {
   draft: Draft;
@@ -31,6 +34,8 @@ export function PublishBox({
   onProblem: (step: Step) => void;
   /** The photo or model is uploaded; keep its id so a retry doesn't upload it again. */
   onUploaded: (assetId: string) => void;
+  /** The drop is saved but something after it failed: the draft now edits that drop, so trying again doesn't add another. */
+  onSaved: (id: string) => void;
   onPublished: (result: Published) => void;
 }) {
   const session = useSession();
@@ -107,8 +112,38 @@ export function PublishBox({
       return onProblem(1);
     }
     const result = await saveDrop(input);
+    if ("error" in result) {
+      setBusy(null);
+      return setError(result.error);
+    }
+
+    // A collectible goes into its collection, with its rarity and copies; one that
+    // isn't anymore comes out.
+    const collectible = ready.collectible;
+    const failed =
+      ready.type === "object" && collectible.on && collectible.collectionId
+        ? await setCollectible(result.id, collectible.collectionId, collectible.rarity, collectible.copies, collectible.onMap).then((r) =>
+            "error" in r ? r.error : null,
+          )
+        : collectible.wasCollectible
+          ? await unsetCollectible(result.id)
+          : null;
+    if (failed) {
+      setBusy(null);
+      onSaved(result.id);
+      return setError(`Your drop is saved, but ${collectible.on ? "it couldn't join the collection" : "it couldn't leave its collection"}: ${failed} Fix it and save again.`);
+    }
+
+    // A new stop joins its trail, at the end. Adding it twice changes nothing, so a retry is safe.
+    if (ready.trailId) {
+      const joined = await addTrailStop(ready.trailId, result.id);
+      if ("error" in joined) {
+        setBusy(null);
+        onSaved(result.id);
+        return setError(`Your drop is saved, but it couldn't join the trail: ${joined.error} Try again, or add it on Trails.`);
+      }
+    }
     setBusy(null);
-    if ("error" in result) return setError(result.error);
     onPublished(result);
   }
 

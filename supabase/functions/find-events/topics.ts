@@ -1,6 +1,7 @@
 // What the finder looks for, and what it tells Claude. Each topic is one request
-// in the daily batch. `every` is how many days apart the daily job searches it (a
-// run staff ask for searches them all); `days` is how far ahead it looks.
+// in the daily batch. When live, `every` is how many days apart the daily job searches
+// it (a run staff ask for searches them all); in test mode each run takes the topic
+// searched longest ago instead (size.ts). `days` is how far ahead it looks.
 
 export type Category =
   | "sports" | "music" | "comedy" | "theater" | "arts" | "festival" | "food"
@@ -117,7 +118,7 @@ export const SYSTEM = `You find things happening around a city for Hololoco.
 
 Hololoco is a phone app that puts holograms at real places. People walk around their city, see what's near them on a map, and find things through the camera. One kind of hologram marks a real event or giveaway at its spot: a game at the stadium, a show at a club, a festival in a park, free coffee at a cafe's grand opening. It helps people discover what's going on around them. A person on the Hololoco team checks everything you find before it goes on the map.
 
-You get an area, today's date, a topic and a window of dates. Search the web for real events and giveaways in that topic, inside the area, that start within the window. Then call save_events once, at the end, with every one you found. Find as many as you can confirm: aim for 30 to 60 when the topic is busy. Well-known and widely interesting things first, then fill in.
+You get an area, today's date, a topic, a window of dates and how many to find. Search the web for real events and giveaways in that topic, inside the area, that start within the window. Then call save_events once, at the end, with every one you found. Find only ones you can confirm. Well-known and widely interesting things first, then fill in.
 
 Look in reliable places: official team, venue, organizer and ticketing pages (Ticketmaster, AXS, Eventbrite, Do512, the Austin Chronicle, the city and the county), and a business's own website or posts for its giveaways and deals. Calendar and listing pages often hold dozens of events; read them with web_fetch.
 

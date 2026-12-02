@@ -5,7 +5,8 @@ export type DropType = "object" | "message" | "offer";
 
 export type DropStatus = "draft" | "in_review" | "live" | "paused" | "rejected";
 
-export type Audience = "everyone" | "link";
+/** Who sees a drop: everyone, only people with its link, or (in the app) its maker's friends. */
+export type Audience = "everyone" | "link" | "friends";
 
 /** A photo or 3D model someone uploaded. Public files exist only once staff approve it. */
 export type UploadLook = {
@@ -103,6 +104,25 @@ export type Offer = {
   valueNowCents: number | null;
 };
 
+/** An object drop that's an item in a collection (lib/collections.ts). */
+export type Collectible = {
+  collectionId: string;
+  collection: string;
+  style: "series" | "tiered" | "limited" | "custom";
+  /** Its number in the collection: 3 of 10. */
+  position: number;
+  count: number;
+  rarity: "common" | "uncommon" | "rare" | "ultra_rare" | "legendary";
+  /** How many copies will ever exist, and how many haven't been captured yet. */
+  copies: number;
+  remaining: number;
+  /** On the map from afar (up to 10 km), or hidden until a player is in range. */
+  onMap: boolean;
+};
+
+/** A drop that's a stop on a trail (lib/trails.ts): stop 2 of 8 of "Murals downtown". */
+export type TrailPlace = { trailId: string; trail: string; kind: "trail" | "tour"; position: number; count: number };
+
 /** The public face of whoever posted a drop. */
 export type Owner = {
   name: string;
@@ -169,6 +189,10 @@ export type MyDrop = PublicDrop & {
   photoCheck: PhotoCheckState | null;
   /** How many people captured it, and (offers) redeemed it. */
   stats: { captures: number; redeemed: number | null } | null;
+  /** The collection it's an item in, if it's a collectible. */
+  collectible: Collectible | null;
+  /** The trail it's a stop on, if any. */
+  trail: TrailPlace | null;
 };
 
 /** The automatic photo check: queued and running while it looks; done once it has decided; failed if it couldn't. */

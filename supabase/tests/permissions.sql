@@ -2032,6 +2032,682 @@ select 'an item nobody picks up goes back to whoever left it',
        owner_id = 'f3f3f3f3-0000-4000-8000-000000000033' and status = 'held', status
 from public.inventory where id = current_setting('t.i5')::uuid;
 
+-- Picking things up again: your own drop back off the map, and what you threw away.
+select set_config('t.mine', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.001), false);
+select set_config('t.again', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0008), false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f1f1f1f1-0000-4000-8000-000000000031","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('picking your own drop back up needs you to be there',
+    format('select public.take_back_drop(%L, 61.01, -30.0, 5)', current_setting('t.mine')), 'too_far');
+  perform perm_test.expect('your own offers stay on the map',
+    format('select public.take_back_drop(%L, 61.0002, -30.0, 5)', current_setting('t.o2')), 'own_offer');
+  v_json := public.take_back_drop(current_setting('t.mine'), 61.001, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('your own drop can be picked back up: into your bag and off the map, for no XP',
+          v_json -> 'item' ->> 'status' = 'held' and v_json -> 'item' ->> 'kind' = 'object' and (v_json ->> 'xp')::int = 0
+          and exists (select 1 from public.my_inventory() j where j ->> 'id' = v_json -> 'item' ->> 'id')
+          and public.public_drop(current_setting('t.mine')) is null
+          and exists (select 1 from public.my_drops() j where j ->> 'id' = current_setting('t.mine') and (j ->> 'paused')::boolean),
+          v_json::text);
+  perform perm_test.expect('a drop picked back up is gone from the map',
+    format('select public.take_back_drop(%L, 61.001, -30.0, 5)', current_setting('t.mine')), 'not_available');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors can''t pick drops back up',
+    format('select public.take_back_drop(%L, 61.0004, -30.0, 5)', current_setting('t.ob1')), 'permission denied%');
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_first jsonb; v_again jsonb;
+begin
+  perform perm_test.expect('only the one who made a drop can pick it back up',
+    format('select public.take_back_drop(%L, 61.0004, -30.0, 5)', current_setting('t.ob1')), 'not_available');
+  v_first := public.capture(current_setting('t.again'), 61.0008, -30.0, 5);
+  perform public.discard_item((v_first -> 'item' ->> 'id')::uuid);
+  insert into perm_test.results (test, passed, detail)
+  values ('something thrown away shows as not captured nearby',
+          (select (x ->> 'captured')::boolean from jsonb_array_elements(public.app_nearby(61.0008, -30.0, 100) -> 'drops') x
+           where x ->> 'id' = current_setting('t.again')) = false, null);
+  v_again := public.capture(current_setting('t.again'), 61.0008, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('something thrown away can be captured again, with XP only the first time',
+          (v_first ->> 'xp')::int = 10 and (v_again ->> 'xp')::int = 0 and v_again -> 'item' ->> 'status' = 'held'
+          and (select (x ->> 'captured')::boolean from jsonb_array_elements(public.app_nearby(61.0008, -30.0, 100) -> 'drops') x
+               where x ->> 'id' = current_setting('t.again')), v_again::text);
+  perform perm_test.expect('while you have it, it can''t be captured again',
+    format('select public.capture(%L, 61.0008, -30.0, 5)', current_setting('t.again')), 'already_captured');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- Mock locations and test mode. T is a tester; P2 isn't.
+insert into auth.users (id, aud, role, email) values
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'authenticated', 'authenticated', 'p6@example.invalid');
+update public.profiles set display_name = 'Play Tester 6', adult_confirmed_at = now()
+where id = 'f6f6f6f6-0000-4000-8000-000000000036';
+select set_config('t.m0', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0010), false);
+select set_config('t.m1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0012), false);
+select set_config('t.m2', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0014), false);
+select set_config('t.m3', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0016), false);
+select set_config('t.jump1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 62.5), false);
+select set_config('t.jump2', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 62.6), false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('players can''t capture with a mock location',
+    format('select public.capture(%L, 61.0010, -30.0, 5, true)', current_setting('t.m0')), 'mock_location');
+  v_json := public.capture(current_setting('t.m0'), 61.0010, -30.0, 5, false);
+  perform perm_test.expect('players can''t leave things with a mock location',
+    format('select public.drop_item(%L, 61.0010, -30.0, true)', v_json -> 'item' ->> 'id'), 'mock_location');
+  perform perm_test.expect('only testers can turn on test mode', 'select public.set_test_mode(true)', 'not_tester');
+  insert into perm_test.results (test, passed, detail)
+  values ('my_player says you aren''t a tester',
+          (public.my_player() ->> 'tester')::boolean = false and (public.my_player() ->> 'testMode')::boolean = false
+          and public.my_player() ->> 'handle' = 'player_one', public.my_player()::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors can''t turn on test mode', 'select public.set_test_mode(true)', 'permission denied%');
+end $$;
+reset role;
+
+insert into private.testers (user_id) values ('f6f6f6f6-0000-4000-8000-000000000036');
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  insert into perm_test.results (test, passed, detail)
+  values ('a tester starts with test mode off',
+          (public.my_player() ->> 'tester')::boolean and not (public.my_player() ->> 'testMode')::boolean, public.my_player()::text);
+  perform perm_test.expect('with test mode off, a tester can''t use a mock location either',
+    format('select public.capture(%L, 61.0012, -30.0, 5, true)', current_setting('t.m1')), 'mock_location');
+
+  v_json := public.set_test_mode(true);
+  perform public.capture(current_setting('t.m1'), 61.0012, -30.0, 5, true);
+  perform public.capture(current_setting('t.jump1'), 62.5, -30.0, 5, true);
+  insert into perm_test.results (test, passed, detail)
+  values ('in test mode, a tester can use a mock location and jump from place to place',
+          (v_json ->> 'testMode')::boolean
+          and (select count(*) from public.my_inventory() j
+               where j ->> 'dropId' in (current_setting('t.m1'), current_setting('t.jump1'))) = 2, v_json::text);
+
+  v_json := public.set_test_mode(false);
+  perform public.capture(current_setting('t.m2'), 61.0014, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('test-mode captures leave the last place alone, so turning it off doesn''t trip the speed check',
+          not (v_json ->> 'testMode')::boolean
+          and exists (select 1 from public.my_inventory() j where j ->> 'dropId' = current_setting('t.m2')), v_json::text);
+  perform perm_test.expect('with test mode off, a tester gets the speed check like everyone',
+    format('select public.capture(%L, 62.6, -30.0, 5)', current_setting('t.jump2')), 'moving_too_fast');
+  perform perm_test.expect('with test mode off, a tester can''t pick things up with a mock location',
+    format('select public.pick_up_item(%L, 61.0016, -30.0, 5, true)', gen_random_uuid()), 'mock_location');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'the last place is where the tester really was',
+       round(last_lat::numeric, 4) = 61.0014, last_lat::text
+from public.player_stats where user_id = 'f6f6f6f6-0000-4000-8000-000000000036';
+
+-- Numbered copies: T captures first, P3 second, and the drop stays on the map.
+select set_config('t.c1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0018), false);
+update public.player_stats set last_capture_at = null
+where user_id in ('f6f6f6f6-0000-4000-8000-000000000036', 'f3f3f3f3-0000-4000-8000-000000000033');
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+select set_config('t.c1_first', public.capture(current_setting('t.c1'), 61.0018, -30.0, 5)::text, false);
+select set_config('request.jwt.claims', '{"sub":"f3f3f3f3-0000-4000-8000-000000000033","role":"authenticated"}', false);
+select set_config('t.c1_second', public.capture(current_setting('t.c1'), 61.0018, -30.0, 5)::text, false);
+-- P3's bag is counted later on, so P3 throws this one away again (its number stays used).
+select public.discard_item((current_setting('t.c1_second')::jsonb -> 'item' ->> 'id')::uuid);
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'every capture is a numbered copy: the first gets #1, the next #2, and the drop stays',
+       (a -> 'item' ->> 'copy')::int = 1 and (b -> 'item' ->> 'copy')::int = 2 and (b -> 'item' ->> 'copies')::int = 2
+       and a -> 'item' ->> 'shelf' = 'objects' and public.public_drop(current_setting('t.c1')) is not null,
+       (a -> 'item')::text || ' / ' || (b -> 'item')::text
+from (select current_setting('t.c1_first')::jsonb a, current_setting('t.c1_second')::jsonb b) x;
+
+insert into perm_test.results (test, passed, detail)
+select 'a copy keeps its number, and copies says how many there are now',
+       (public.item_to_json(i) ->> 'copy')::int = 1 and (public.item_to_json(i) ->> 'copies')::int = 2, public.item_to_json(i)::text
+from public.inventory i where i.id = (current_setting('t.c1_first')::jsonb -> 'item' ->> 'id')::uuid;
+
+-- Shelves: T's bag is full, and T has room for one event. Rows go straight in, as
+-- the database owner on T's behalf, so the space check runs as for T.
+update public.player_stats set bag_slots = private.bag_used('f6f6f6f6-0000-4000-8000-000000000036'), event_slots = 1
+where user_id = 'f6f6f6f6-0000-4000-8000-000000000036';
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'message', '{"title": "A note", "found": null}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036'),
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'message', '{"title": "A show", "found": {"title": "A show"}}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036');
+do $$ begin
+  perform perm_test.expect('events have their own spaces',
+    $q$insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values ('f6f6f6f6-0000-4000-8000-000000000036', 'message',
+       '{"title": "Another show", "found": {"title": "Another show"}}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036')$q$, 'events_full');
+  perform perm_test.expect('offers and objects use the bag''s spaces',
+    $q$insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values ('f6f6f6f6-0000-4000-8000-000000000036', 'object',
+       '{"title": "A thing"}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036')$q$, 'bag_full');
+end $$;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'messages take no space, with a full bag; each item says its shelf',
+       count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'messages') = 1
+       and count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'events') = 1
+       and count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'objects') >= 1,
+       string_agg(public.item_to_json(i) ->> 'shelf', ', ')
+from public.inventory i where i.owner_id = 'f6f6f6f6-0000-4000-8000-000000000036' and i.status = 'held';
+
+insert into perm_test.results (test, passed, detail)
+select 'the player says how many events they hold, of how many',
+       (j ->> 'eventsHeld')::int = 1 and (j ->> 'eventSlots')::int = 1 and (j ->> 'bagUsed')::int = (j ->> 'bagSlots')::int, j::text
+from (select public.player_json('f6f6f6f6-0000-4000-8000-000000000036') j) x;
+
+-- ===== Collections ========================================================
+-- T (on Free) makes a collection of two items, two copies each. P3 collects both
+-- and finishes it; P2 takes the last copy of the first, which leaves the map.
+select set_config('t.k1', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'object', 61.0020), false);
+select set_config('t.k2', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'object', 61.0022), false);
+select set_config('t.k3', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'object', 61.0024), false);
+update public.player_stats set last_capture_at = null
+where user_id in ('f2f2f2f2-0000-4000-8000-000000000032', 'f3f3f3f3-0000-4000-8000-000000000033',
+                  'f5f5f5f5-0000-4000-8000-000000000035');
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors have no collections', 'select public.my_collections()', 'permission denied%');
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_id text;
+begin
+  v_json := public.save_collection('{"title": "Test critters", "style": "series"}');
+  v_id := v_json ->> 'id';
+  perform set_config('t.col', v_id, false);
+  insert into perm_test.results (test, passed, detail)
+  values ('a collection gets an award named after it', v_json ->> 'awardTitle' = 'Test critters complete' and v_json ->> 'style' = 'series',
+          v_json::text);
+  perform perm_test.expect('the Free plan has room for one collection',
+    $q$select public.save_collection('{"title": "Another"}')$q$, 'limit_collections');
+  perform perm_test.expect('the Free plan allows up to 10 copies of an item',
+    format('select public.set_collectible(%L, %L, %L, 11)', current_setting('t.k1'), v_id, 'rare'), 'limit_copies');
+  perform perm_test.expect('collectibles have five rarities',
+    format('select public.set_collectible(%L, %L, %L, 2)', current_setting('t.k1'), v_id, 'mythic'), 'bad_rarity');
+  perform public.set_collectible(current_setting('t.k1'), v_id, 'rare', 2);
+  perform public.set_collectible(current_setting('t.k3'), v_id, 'common', 2);
+  perform public.set_collectible(current_setting('t.k2'), v_id, 'legendary', 2);
+  perform public.unset_collectible(current_setting('t.k3'));
+  v_json := public.my_collections() -> 'collections' -> 0;
+  insert into perm_test.results (test, passed, detail)
+  values ('items are numbered in their collection, and taking one out closes the gap',
+          jsonb_array_length(v_json -> 'items') = 2 and (v_json -> 'items' -> 1 ->> 'position')::int = 2
+          and v_json -> 'items' -> 1 ->> 'dropId' = current_setting('t.k2')
+          and (public.my_collections() -> 'limits' ->> 'copies')::int = 10, v_json::text);
+  v_json := public.public_drop(current_setting('t.k2')) -> 'collectible';
+  insert into perm_test.results (test, passed, detail)
+  values ('a collectible drop says its collection, number, rarity and edition',
+          v_json ->> 'rarity' = 'legendary' and (v_json ->> 'position')::int = 2 and (v_json ->> 'count')::int = 2
+          and (v_json ->> 'copies')::int = 2 and (v_json ->> 'remaining')::int = 2 and v_json ->> 'collection' = 'Test critters',
+          v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f3f3f3f3-0000-4000-8000-000000000033","role":"authenticated"}', false);
+do $$
+declare v_first jsonb; v_xp integer; v_award jsonb;
+begin
+  v_xp := (public.my_player() ->> 'xp')::int;
+  v_first := public.capture(current_setting('t.k1'), 61.0020, -30.0, 5);
+  perform public.capture(current_setting('t.k2'), 61.0022, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('a copy of a collectible has its rarity and goes on the Collectibles shelf',
+          v_first -> 'item' ->> 'shelf' = 'collectibles' and v_first -> 'item' ->> 'rarity' = 'rare'
+          and (v_first -> 'item' ->> 'copy')::int = 1, v_first -> 'item' ->> 'shelf');
+  select j into v_award from public.my_inventory() j where j -> 'drop' -> 'award' ->> 'collectionId' = current_setting('t.col');
+  insert into perm_test.results (test, passed, detail)
+  values ('holding one of each finishes the collection: a numbered award, not for trading, and 100 XP',
+          (v_award ->> 'copy')::int = 1 and not (v_award ->> 'tradeable')::boolean and v_award ->> 'shelf' = 'collectibles'
+          and v_award ->> 'title' = 'Test critters complete' and (public.my_player() ->> 'xp')::int = v_xp + 120,
+          coalesce(v_award::text, 'no award') || ' / xp ' || ((public.my_player() ->> 'xp')::int - v_xp));
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.capture(current_setting('t.k1'), 61.0020, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('the last copy takes the drop off the map',
+          (v_json -> 'item' ->> 'copy')::int = 2 and public.public_drop(current_setting('t.k1')) is null, v_json -> 'item' ->> 'copy');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- Even back on the map, it has no copies left.
+update public.drops set paused = false where id = current_setting('t.k1');
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$ begin
+  perform perm_test.expect('an edition never goes past its cap',
+    format('select public.capture(%L, 61.0020, -30.0, 5)', current_setting('t.k1')), 'all_collected');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('once copies are out, an item''s rarity stays',
+    format('select public.set_collectible(%L, %L, %L, 2)', current_setting('t.k2'), current_setting('t.col'), 'common'), 'collectible_in_use');
+  perform perm_test.expect('once copies are out, an edition can''t grow',
+    format('select public.set_collectible(%L, %L, %L, 3)', current_setting('t.k2'), current_setting('t.col'), 'legendary'), 'edition_closed');
+  perform perm_test.expect('a collection people have collected from can''t be deleted',
+    format('select public.delete_collection(%L)', current_setting('t.col')), 'collection_in_use');
+  v_json := public.my_collections() -> 'collections' -> 0;
+  insert into perm_test.results (test, passed, detail)
+  values ('its maker sees how many copies are out, and how many have finished it',
+          (v_json -> 'items' -> 0 ->> 'collected')::int = 2 and (v_json -> 'items' -> 1 ->> 'collected')::int = 1
+          and (v_json ->> 'finished')::int = 1, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- ===== Trails =============================================================
+-- T (on Free) makes a trail of three messages, and puts k2 on the map from afar.
+-- P5 sees the trail's start from afar; each next stop shows only once the one
+-- before is captured, and the last finishes it.
+select set_config('t.r1', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'message', 61.0030), false);
+select set_config('t.r2', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'message', 61.0032), false);
+select set_config('t.r3', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'message', 61.0034), false);
+update public.player_stats set last_capture_at = null where user_id = 'f5f5f5f5-0000-4000-8000-000000000035';
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors have no trails of their own', 'select public.my_trails()', 'permission denied%');
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_id text; v_ids text[];
+begin
+  v_json := public.save_trail('{"title": "Test murals"}');
+  v_id := v_json ->> 'id';
+  perform set_config('t.trail', v_id, false);
+  perform perm_test.expect('the Free plan has room for one trail',
+    $q$select public.save_trail('{"title": "Another"}')$q$, 'limit_trails');
+  perform perm_test.expect('a trail''s stops are its maker''s own drops',
+    format('select public.set_trail_stops(%L, array[%L])', v_id, current_setting('t.ob1')), 'not_found');
+  perform public.set_trail_stops(v_id, array[current_setting('t.r1'), current_setting('t.r3')]);
+  perform public.add_trail_stop(v_id, current_setting('t.r2'));
+  perform public.add_trail_stop(v_id, current_setting('t.r2'));
+  v_json := public.set_trail_stops(v_id, array[current_setting('t.r1'), current_setting('t.r2'), current_setting('t.r3')]);
+  insert into perm_test.results (test, passed, detail)
+  values ('a trail''s stops go in order, each once, and its award is named after it',
+          jsonb_array_length(v_json -> 'stops') = 3 and v_json -> 'stops' -> 1 ->> 'dropId' = current_setting('t.r2')
+          and (v_json -> 'stops' -> 2 ->> 'position')::int = 3 and v_json ->> 'awardTitle' = 'Test murals complete'
+          and (public.my_trails() -> 'limits' ->> 'stops')::int = 10, v_json::text);
+  perform perm_test.expect('a trail''s maker can''t take its stops back off the map',
+    format('select public.take_back_drop(%L, 61.0030, -30.0, 5)', current_setting('t.r1')), 'drop_in_use');
+  -- Copies of k2 are out, and it can still go on the map from afar.
+  perform public.set_collectible(current_setting('t.k2'), current_setting('t.col'), 'legendary', 2, true);
+  select array_agg(j ->> 'id') into v_ids from public.public_drops_in_bounds(-30.1, 61.001, -29.9, 61.004) j;
+  insert into perm_test.results (test, passed, detail)
+  values ('the public map shows a trail''s first stop and collectibles on the map from afar, not what''s hidden',
+          current_setting('t.r1') = any (v_ids) and current_setting('t.k2') = any (v_ids)
+          and not current_setting('t.r2') = any (v_ids) and not current_setting('t.r3') = any (v_ids)
+          and not current_setting('t.k1') = any (v_ids), array_to_string(v_ids, ','));
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$
+declare v_near jsonb; v_trails jsonb; v_xp integer; v_award jsonb;
+begin
+  -- From about 1 km away.
+  v_near := public.app_nearby(61.0130, -30.0, 1500);
+  insert into perm_test.results (test, passed, detail)
+  values ('a trail''s first stop and collectibles on the map from afar show beyond sight; the rest don''t',
+          exists (select 1 from jsonb_array_elements(v_near -> 'far') x where x ->> 'id' = current_setting('t.r1'))
+          and exists (select 1 from jsonb_array_elements(v_near -> 'far') x where x ->> 'id' = current_setting('t.k2'))
+          and not exists (select 1 from jsonb_array_elements(v_near -> 'far') x
+                          where x ->> 'id' in (current_setting('t.r2'), current_setting('t.r3'), current_setting('t.k1'))),
+          v_near -> 'far');
+  -- Up close.
+  v_near := public.app_nearby(61.0032, -30.0, 1500);
+  insert into perm_test.results (test, passed, detail)
+  values ('a trail''s later stops stay hidden up close',
+          exists (select 1 from jsonb_array_elements(v_near -> 'drops') x where x ->> 'id' = current_setting('t.r1'))
+          and not exists (select 1 from jsonb_array_elements(v_near -> 'drops') x
+                          where x ->> 'id' in (current_setting('t.r2'), current_setting('t.r3'))),
+          v_near -> 'drops');
+  perform perm_test.expect('a trail''s stop can''t be captured before the one before it',
+    format('select public.capture(%L, 61.0032, -30.0, 5)', current_setting('t.r2')), 'not_available');
+
+  v_xp := (public.my_player() ->> 'xp')::int;
+  perform public.capture(current_setting('t.r1'), 61.0030, -30.0, 5);
+  v_near := public.app_nearby(61.0130, -30.0, 1500);
+  v_trails := public.app_trails(61.0030, -30.0);
+  insert into perm_test.results (test, passed, detail)
+  values ('capturing a stop shows the next one, from afar too, and the trail says what''s next',
+          exists (select 1 from jsonb_array_elements(v_near -> 'far') x where x ->> 'id' = current_setting('t.r2'))
+          and not exists (select 1 from jsonb_array_elements(v_near -> 'far') x
+                          where x ->> 'id' in (current_setting('t.r1'), current_setting('t.r3')))
+          and (v_trails -> 0 ->> 'reached')::int = 1 and v_trails -> 0 -> 'next' ->> 'id' = current_setting('t.r2')
+          and v_trails -> 0 -> 'stops' -> 1 ->> 'title' is not null and v_trails -> 0 -> 'stops' -> 2 ->> 'title' is null,
+          v_trails::text);
+
+  perform public.capture(current_setting('t.r2'), 61.0032, -30.0, 5);
+  perform public.capture(current_setting('t.r3'), 61.0034, -30.0, 5);
+  select j into v_award from public.my_inventory() j where j -> 'drop' -> 'award' ->> 'trailId' = current_setting('t.trail');
+  v_trails := public.app_trails(61.0034, -30.0);
+  insert into perm_test.results (test, passed, detail)
+  values ('the last stop finishes the trail: a numbered award, not for trading, and 100 XP',
+          (v_award ->> 'copy')::int = 1 and not (v_award ->> 'tradeable')::boolean and v_award ->> 'shelf' = 'collectibles'
+          and v_award ->> 'title' = 'Test murals complete' and (public.my_player() ->> 'xp')::int = v_xp + 115
+          and (v_trails -> 0 ->> 'reached')::int = 3 and (v_trails -> 0 -> 'award' ->> 'number')::int = 1
+          and v_trails -> 0 -> 'next' = 'null'::jsonb,
+          coalesce(v_award::text, 'no award') || ' / xp ' || ((public.my_player() ->> 'xp')::int - v_xp));
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.my_trails() -> 'trails' -> 0;
+  insert into perm_test.results (test, passed, detail)
+  values ('a trail''s maker sees how many people started and finished it',
+          (v_json ->> 'started')::int = 1 and (v_json ->> 'finished')::int = 1, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+delete from public.drops where id = current_setting('t.r2');
+insert into perm_test.results (test, passed, detail)
+select 'deleting a stop''s drop moves the stops after it up',
+       array_agg(s.position order by s.position) = array[1, 2]::smallint[]
+       and (array_agg(s.drop_id order by s.position))[2] = current_setting('t.r3'),
+       array_agg(s.position order by s.position)::text
+from public.trail_stops s where s.trail_id = current_setting('t.trail');
+
+-- ===== Friends and tours ==================================================
+-- P5 asks T to be friends by T's trading name, and T accepts. T leaves a
+-- friends-only message: P5 sees and captures it, P3 (not a friend) can't. P5 sends
+-- T a note with a gift, which T leaves on the map for friends only. T blocks P3.
+-- Then T makes a tour, and P5 captures its stops out of order to finish it.
+update public.profiles set handle = 'tester_t' where id = 'f6f6f6f6-0000-4000-8000-000000000036';
+update public.profiles set handle = 'player_five' where id = 'f5f5f5f5-0000-4000-8000-000000000035';
+select set_config('t.fd', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'message', 61.0040), false);
+update public.drops set audience = 'friends' where id = current_setting('t.fd');
+select set_config('t.u1', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'message', 61.0050), false);
+select set_config('t.u2', perm_test.place('f6f6f6f6-0000-4000-8000-000000000036', 'message', 61.0052), false);
+select set_config('t.gift', (select i.id::text from public.inventory i
+                             where i.owner_id = 'f5f5f5f5-0000-4000-8000-000000000035' and i.drop_id = current_setting('t.r1')), false);
+update public.player_stats set last_capture_at = null
+where user_id in ('f3f3f3f3-0000-4000-8000-000000000033', 'f5f5f5f5-0000-4000-8000-000000000035');
+
+set role anon;
+do $$ begin
+  perform perm_test.expect('visitors have no friends list', 'select public.my_friends()', 'permission denied%');
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('a friend request needs a trading name that exists',
+    $q$select public.request_friend('nobody_here')$q$, 'player_not_found');
+  perform perm_test.expect('you can''t befriend yourself', $q$select public.request_friend('player_five')$q$, 'own_handle');
+  v_json := public.request_friend('  Tester_T ');
+  insert into perm_test.results (test, passed, detail)
+  values ('friend requests go by trading name',
+          v_json -> 'outgoing' -> 0 ->> 'handle' = 'tester_t' and jsonb_array_length(v_json -> 'friends') = 0, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f3f3f3f3-0000-4000-8000-000000000033","role":"authenticated"}', false);
+do $$ begin
+  perform perm_test.expect('only friends can send notes',
+    $q$select public.send_note('f6f6f6f6-0000-4000-8000-000000000036', 'hi')$q$, 'not_friends');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.my_friends();
+  insert into perm_test.results (test, passed, detail)
+  values ('a friend request waits for an answer', v_json -> 'incoming' -> 0 ->> 'handle' = 'player_five', v_json::text);
+  v_json := public.answer_friend('f5f5f5f5-0000-4000-8000-000000000035', true);
+  insert into perm_test.results (test, passed, detail)
+  values ('accepting a request makes them friends',
+          v_json -> 'friends' -> 0 ->> 'handle' = 'player_five' and jsonb_array_length(v_json -> 'incoming') = 0,
+          v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$
+declare v_near jsonb; v_note jsonb;
+begin
+  v_near := public.app_nearby(61.0040, -30.0, 1500);
+  insert into perm_test.results (test, passed, detail)
+  values ('friends see a friends-only drop, marked as a friend''s',
+          exists (select 1 from jsonb_array_elements(v_near -> 'drops') x
+                  where x ->> 'id' = current_setting('t.fd') and (x ->> 'friend')::boolean), v_near -> 'drops');
+  perform public.capture(current_setting('t.fd'), 61.0040, -30.0, 5);
+  perform perm_test.expect('notes can''t carry links',
+    $q$select public.send_note('f6f6f6f6-0000-4000-8000-000000000036', 'Look at www.example.com')$q$, 'note_links');
+  v_note := public.send_note('f6f6f6f6-0000-4000-8000-000000000036', 'Found your message! Here''s one for you.',
+                             current_setting('t.gift')::uuid);
+  insert into perm_test.results (test, passed, detail)
+  values ('a note can carry a gift from the bag',
+          v_note -> 'item' ->> 'id' = current_setting('t.gift') and (v_note ->> 'mine')::boolean
+          and not exists (select 1 from public.my_inventory() j where j ->> 'id' = current_setting('t.gift')),
+          v_note::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_unread integer;
+begin
+  v_unread := (public.my_friends() -> 'friends' -> 0 ->> 'unread')::int;
+  v_json := public.my_notes('f5f5f5f5-0000-4000-8000-000000000035');
+  insert into perm_test.results (test, passed, detail)
+  values ('a friend''s note arrives unread, with the gift in the bag, and reading it marks it read',
+          v_unread = 1 and jsonb_array_length(v_json -> 'notes') = 1 and not (v_json -> 'notes' -> 0 ->> 'mine')::boolean
+          and (public.my_friends() -> 'friends' -> 0 ->> 'unread')::int = 0
+          and exists (select 1 from public.my_inventory() j where j ->> 'id' = current_setting('t.gift')),
+          v_json::text);
+  perform public.drop_item(current_setting('t.gift')::uuid, 61.0045, -30.0, false, true);
+  v_json := public.block_player('f3f3f3f3-0000-4000-8000-000000000033');
+  insert into perm_test.results (test, passed, detail)
+  values ('blocking someone lists them as blocked', v_json -> 'blocked' -> 0 ->> 'id' = 'f3f3f3f3-0000-4000-8000-000000000033',
+          v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f3f3f3f3-0000-4000-8000-000000000033","role":"authenticated"}', false);
+do $$
+declare v_near jsonb;
+begin
+  v_near := public.app_nearby(61.0042, -30.0, 1500);
+  insert into perm_test.results (test, passed, detail)
+  values ('others see neither friends-only drops nor items left for friends',
+          not exists (select 1 from jsonb_array_elements(v_near -> 'drops') x where x ->> 'id' = current_setting('t.fd'))
+          and not exists (select 1 from jsonb_array_elements(v_near -> 'items') x where x ->> 'id' = current_setting('t.gift')),
+          v_near::text);
+  perform perm_test.expect('others can''t capture a friends-only drop',
+    format('select public.capture(%L, 61.0040, -30.0, 5)', current_setting('t.fd')), 'not_available');
+  perform perm_test.expect('others can''t pick up an item left for friends',
+    format('select public.pick_up_item(%L::uuid, 61.0045, -30.0, 5)', current_setting('t.gift')), 'not_available');
+  perform perm_test.expect('someone who blocked you can''t be found', $q$select public.request_friend('tester_t')$q$,
+    'player_not_found');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'the website''s map leaves out friends-only drops', not current_setting('t.fd') = any (array_agg(j ->> 'id')),
+       array_agg(j ->> 'id')::text
+from public.public_drops_in_bounds(-30.1, 61.003, -29.9, 61.006) j;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_id text;
+begin
+  perform public.delete_trail(current_setting('t.trail'));
+  v_id := public.save_trail('{"title": "Test tour", "kind": "tour"}') ->> 'id';
+  perform set_config('t.tour', v_id, false);
+  perform public.set_trail_stops(v_id, array[current_setting('t.u1'), current_setting('t.u2')]);
+  insert into perm_test.results (test, passed, detail)
+  values ('a community set from someone other than staff waits for review',
+          (select t ->> 'review' = 'pending' from jsonb_array_elements(public.my_trails() -> 'trails') t where t ->> 'id' = v_id),
+          (public.my_trails() -> 'trails')::text);
+  perform perm_test.expect('only staff review community sets', format('select public.review_trail(%L, true)', v_id), 'not_staff');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+update public.player_stats set last_capture_at = null where user_id = 'f5f5f5f5-0000-4000-8000-000000000035';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$
+declare v_near jsonb;
+begin
+  v_near := public.app_nearby(61.0150, -30.0, 1500);
+  insert into perm_test.results (test, passed, detail)
+  values ('a community set waiting for review isn''t listed or shown from afar',
+          not exists (select 1 from jsonb_array_elements(public.app_trails(61.0050, -30.0)) t where t ->> 'id' = current_setting('t.tour'))
+          and not exists (select 1 from jsonb_array_elements(v_near -> 'far') x
+                          where x ->> 'id' in (current_setting('t.u1'), current_setting('t.u2'))),
+          v_near -> 'far');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"eeeeeeee-0000-4000-8000-000000000005","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  insert into perm_test.results (test, passed, detail)
+  values ('staff see the community sets waiting for review',
+          exists (select 1 from jsonb_array_elements(public.staff_trail_reviews()) t
+                  where t ->> 'id' = current_setting('t.tour') and t -> 'maker' ->> 'name' = 'tester_t'),
+          public.staff_trail_reviews()::text);
+  perform public.review_trail(current_setting('t.tour'), true);
+  v_json := public.save_trail('{"title": "Staff set", "kind": "tour"}');
+  insert into perm_test.results (test, passed, detail)
+  values ('community sets from staff need no review', v_json ->> 'review' = 'approved', v_json::text);
+  perform public.delete_trail(v_json ->> 'id');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$
+declare v_near jsonb; v_near2 jsonb; v_trails jsonb; v_xp integer;
+begin
+  v_near := public.app_nearby(61.0150, -30.0, 1500);
+  insert into perm_test.results (test, passed, detail)
+  values ('every stop of a tour shows on the map from afar',
+          exists (select 1 from jsonb_array_elements(v_near -> 'far') x where x ->> 'id' = current_setting('t.u1'))
+          and exists (select 1 from jsonb_array_elements(v_near -> 'far') x where x ->> 'id' = current_setting('t.u2'))
+          and exists (select 1 from jsonb_array_elements(v_near -> 'far') x
+                      where x ->> 'id' = current_setting('t.u2') and x -> 'trail' ->> 'kind' = 'tour'),
+          v_near -> 'far');
+  v_xp := (public.my_player() ->> 'xp')::int;
+  perform public.capture(current_setting('t.u2'), 61.0052, -30.0, 5);
+  v_trails := public.app_trails(61.0052, -30.0);
+  insert into perm_test.results (test, passed, detail)
+  values ('a tour''s stops count in any order, and its next stop is the nearest left',
+          (select (t ->> 'reached')::int = 1 and t -> 'next' ->> 'id' = current_setting('t.u1')
+                  and (t -> 'stops' -> 1 ->> 'done')::boolean and not (t -> 'stops' -> 0 ->> 'done')::boolean
+           from jsonb_array_elements(v_trails) t where t ->> 'id' = current_setting('t.tour')),
+          v_trails::text);
+  perform public.capture(current_setting('t.u1'), 61.0050, -30.0, 5);
+  v_trails := public.app_trails(61.0050, -30.0);
+  insert into perm_test.results (test, passed, detail)
+  values ('capturing every stop of a tour finishes it, with its award and 100 XP',
+          (select (t -> 'award' ->> 'number')::int = 1 from jsonb_array_elements(v_trails) t where t ->> 'id' = current_setting('t.tour'))
+          and (public.my_player() ->> 'xp')::int = v_xp + 110,
+          v_trails::text || ' / xp ' || ((public.my_player() ->> 'xp')::int - v_xp));
+  perform perm_test.expect('a finished hunt or set can''t be left',
+    format($q$select public.leave_quest('trail', %L)$q$, current_setting('t.tour')), 'quest_finished');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.save_trail(jsonb_build_object('id', current_setting('t.tour'), 'title', 'Test tour, renamed', 'kind', 'tour'));
+  insert into perm_test.results (test, passed, detail)
+  values ('changing an approved community set sends it back for review', v_json ->> 'review' = 'pending', v_json::text);
+  perform perm_test.expect('you can''t leave your own hunt or set',
+    format($q$select public.leave_quest('trail', %L)$q$, current_setting('t.tour')), 'trail_not_found');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
 insert into perm_test.results (test, passed, detail)
 values ('levels need 100 XP, then 300, then 600',
         public.level_for(0) = 1 and public.level_for(99) = 1 and public.level_for(100) = 2 and public.level_for(299) = 2
@@ -2240,10 +2916,267 @@ where bucket_id = 'uploads' and name like 'f1f1f1f1-0000-4000-8000-000000000031/
 
 select set_config('storage.allow_delete_query', 'false', false);
 
+-- ===== The event finder ===================================================
+-- These switch the finder's mode, so the mode it had goes back at the end. The runs
+-- they start are deleted before the file ends, so the Edge Function never sees them.
+select set_config('t.found_mode', private.finder_mode(), false);
+select set_config('t.found_max_run', coalesce((select max(id) from public.found_runs), 0)::text, false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"aaaaaaaa-0000-4000-8000-000000000001","role":"authenticated"}', false);
+do $$ begin
+  begin
+    perform public.run_finder('austin');
+    insert into perm_test.results (test, passed, detail) values ('only staff can start a search', false, 'search started');
+  exception when raise_exception then
+    insert into perm_test.results (test, passed, detail) values ('only staff can start a search', sqlerrm = 'not_allowed', sqlerrm);
+  end;
+  begin
+    perform private.set_finder_mode('live');
+    insert into perm_test.results (test, passed, detail) values ('people cannot switch the finder', false, 'switched');
+  exception when insufficient_privilege then
+    insert into perm_test.results (test, passed, detail) values ('people cannot switch the finder', true, sqlerrm);
+  end;
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+select private.set_finder_mode('off');
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"eeeeeeee-0000-4000-8000-000000000005","role":"authenticated"}', false);
+do $$ begin
+  perform public.run_finder('austin');
+  insert into perm_test.results (test, passed, detail) values ('staff cannot search while the finder is off', false, 'search started');
+exception when raise_exception then
+  insert into perm_test.results (test, passed, detail) values ('staff cannot search while the finder is off', sqlerrm = 'finder_off', sqlerrm);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+select private.found_daily();
+insert into perm_test.results (test, passed, detail)
+select 'the morning job starts nothing while the finder is off', count(*) = 0, count(*)::text
+from public.found_runs where id > current_setting('t.found_max_run')::bigint;
+
+-- Test mode, with five found events waiting for staff.
+select private.set_finder_mode('test');
+select private.found_save_event(null, 'austin', jsonb_build_object(
+  'title', 'Perm test ' || w, 'category', 'music', 'venue_key', 'perm-test-' || w,
+  'starts', to_char((now() at time zone 'America/Chicago') + interval '3 days', 'YYYY-MM-DD"T"HH24:MI'),
+  'lat', 30.2672 + n * 0.01, 'lng', -97.7431))
+from unnest(array['alpha', 'bravo', 'charlie', 'delta', 'echo']) with ordinality as t(w, n);
+select private.found_daily();
+insert into perm_test.results (test, passed, detail)
+select 'in test mode the morning job waits while 5 found events are waiting',
+       count(*) = 0 and (select count(*) from public.found_events e
+                         where e.title like 'Perm test %' and e.status = 'pending') = 5,
+       count(*)::text
+from public.found_runs where id > current_setting('t.found_max_run')::bigint;
+-- ===== Events as a list ===================================================
+-- A found event's drop: P2 marks it, then adds it, from anywhere; it can't be
+-- captured; taking it off the list empties it again.
+select set_config('t.evdrop', (select id from public.drops where false), false);
+insert into public.drops (owner_id, type, title, object_id, lat, lng, time_zone, review, found_event_id)
+select 'eeeeeeee-0000-4000-8000-000000000005', 'message', 'Perm test show', 'note', 63.5, -30.0, 'UTC', 'approved', e.id
+from public.found_events e where e.title = 'Perm test alpha';
+select set_config('t.evdrop', (select d.id from public.drops d where d.title = 'Perm test show'), false);
+update public.player_stats set last_capture_at = null where user_id = 'f2f2f2f2-0000-4000-8000-000000000032';
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_first jsonb; v_list jsonb;
+begin
+  perform public.mark_event(current_setting('t.evdrop'), 'interested');
+  v_first := public.my_event_list();
+  perform public.mark_event(current_setting('t.evdrop'), 'added');
+  v_list := public.my_event_list();
+  insert into perm_test.results (test, passed, detail)
+  values ('people mark an event interesting, or add it to their list, from anywhere',
+          v_first -> 0 ->> 'mark' = 'interested' and jsonb_array_length(v_list) = 1 and v_list -> 0 ->> 'mark' = 'added'
+          and v_list -> 0 ->> 'id' = current_setting('t.evdrop') and v_list -> 0 -> 'found' is not null,
+          v_list::text);
+  perform perm_test.expect('events can''t be captured, only added to the list',
+    format('select public.capture(%L, 63.5, -30.0, 5)', current_setting('t.evdrop')), 'event_add_instead');
+  perform perm_test.expect('only events go on the events list',
+    format('select public.mark_event(%L, %L)', current_setting('t.ob1'), 'added'), 'not_an_event');
+  perform public.mark_event(current_setting('t.evdrop'), null);
+  insert into perm_test.results (test, passed, detail)
+  values ('an event can come off the list', jsonb_array_length(public.my_event_list()) = 0, public.my_event_list()::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+delete from public.drops where id = current_setting('t.evdrop');
+
+delete from public.found_events where title like 'Perm test %' and search_id is null;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"eeeeeeee-0000-4000-8000-000000000005","role":"authenticated"}', false);
+do $$ begin
+  perform set_config('t.found_run', public.run_finder('austin') ->> 'runId', false);
+exception when raise_exception then
+  perform set_config('t.found_run', sqlerrm, false);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+insert into perm_test.results (test, passed, detail)
+select 'a staff search in test mode is a test run, and switches the finder''s tick on',
+       coalesce((select r.mode = 'test' and r.all_topics from public.found_runs r
+                 where r.id::text = current_setting('t.found_run')), false)
+       and coalesce((select j.active from cron.job j where j.jobname = 'found-tick'), false),
+       current_setting('t.found_run');
+
+delete from public.found_runs where id > current_setting('t.found_max_run')::bigint;
+select private.found_tick();
+insert into perm_test.results (test, passed, detail)
+select 'the tick switches itself off once no search is open', not j.active, j.active::text
+from cron.job j where j.jobname = 'found-tick';
+
+select private.set_finder_mode(current_setting('t.found_mode'));
+
+-- ===== Quests players make ================================================
+-- P2 builds a quest from three businesses' opted-in coupons, ending in a rare one,
+-- and shares it; P4 (a friend) sees it once shared, and finishes it.
+select set_config('t.pq1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'offer', 66.0000, 10, 'common', true, true), false);
+select set_config('t.pq2', perm_test.place('eeeeeeee-0000-4000-8000-000000000005', 'offer', 66.0002, 10, 'uncommon', true, true), false);
+select set_config('t.pq3', perm_test.place('f5f5f5f5-0000-4000-8000-000000000035', 'offer', 66.0004, 10, 'rare', true, true), false);
+select set_config('t.pqx', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'offer', 66.0006, 10, 'rare', true, true), false);
+select set_config('t.pqn', perm_test.place('f5f5f5f5-0000-4000-8000-000000000035', 'offer', 66.0008, 10, 'rare', true, false), false);
+select private.befriend('f2f2f2f2-0000-4000-8000-000000000032', 'f4f4f4f4-0000-4000-8000-000000000034');
+update public.player_stats set last_capture_at = null where user_id = 'f4f4f4f4-0000-4000-8000-000000000034';
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$
+declare v_options jsonb; v_json jsonb;
+begin
+  v_options := public.quest_options(66.0, -30.0);
+  insert into perm_test.results (test, passed, detail)
+  values ('quests are built from coupons their businesses opted in',
+          exists (select 1 from jsonb_array_elements(v_options) x where x ->> 'id' = current_setting('t.pq1'))
+          and exists (select 1 from jsonb_array_elements(v_options) x where x ->> 'id' = current_setting('t.pq3'))
+          and not exists (select 1 from jsonb_array_elements(v_options) x where x ->> 'id' = current_setting('t.pqn')),
+          v_options::text);
+  perform perm_test.expect('a quest has 3 to 6 stops',
+    format($q$select public.save_player_quest('{"title": "Night", "stops": [%s, %s]}')$q$,
+           to_json(current_setting('t.pq1')), to_json(current_setting('t.pq2'))), 'quest_stop_count');
+  perform perm_test.expect('each stop of a quest is a different business',
+    format($q$select public.save_player_quest('{"title": "Night", "stops": [%s, %s, %s]}')$q$,
+           to_json(current_setting('t.pq1')), to_json(current_setting('t.pq2')), to_json(current_setting('t.pqx'))), 'quest_same_business');
+  perform perm_test.expect('a quest ends in a rare prize',
+    format($q$select public.save_player_quest('{"title": "Night", "stops": [%s, %s, %s]}')$q$,
+           to_json(current_setting('t.pq3')), to_json(current_setting('t.pq2')), to_json(current_setting('t.pq1'))), 'quest_last_not_rare');
+  perform perm_test.expect('a quest''s stops are coupons opted into quests',
+    format($q$select public.save_player_quest('{"title": "Night", "stops": [%s, %s, %s]}')$q$,
+           to_json(current_setting('t.pq1')), to_json(current_setting('t.pq2')), to_json(current_setting('t.pqn'))), 'quest_stop_not_open');
+  v_json := public.save_player_quest(jsonb_build_object('title', 'Test night out', 'shared', false,
+              'stops', jsonb_build_array(current_setting('t.pq1'), current_setting('t.pq2'), current_setting('t.pq3'))));
+  perform set_config('t.pquest', v_json ->> 'id', false);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f4f4f4f4-0000-4000-8000-000000000034","role":"authenticated"}', false);
+do $$ begin
+  insert into perm_test.results (test, passed, detail)
+  values ('friends don''t see a quest until it''s shared',
+          not exists (select 1 from jsonb_array_elements(public.my_player_quests(66.0, -30.0)) x where x ->> 'id' = current_setting('t.pquest')),
+          null);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f2f2f2f2-0000-4000-8000-000000000032","role":"authenticated"}', false);
+do $$ begin
+  perform public.share_player_quest(current_setting('t.pquest'), true);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f4f4f4f4-0000-4000-8000-000000000034","role":"authenticated"}', false);
+do $$
+declare v_quest jsonb;
+begin
+  select x into v_quest from jsonb_array_elements(public.my_player_quests(66.0, -30.0)) x where x ->> 'id' = current_setting('t.pquest');
+  insert into perm_test.results (test, passed, detail)
+  values ('friends see a shared quest, with its stops and the next one',
+          v_quest is not null and not (v_quest ->> 'mine')::boolean and (v_quest ->> 'count')::int = 3
+          and v_quest -> 'next' ->> 'id' = current_setting('t.pq1'), coalesce(v_quest::text, 'not seen'));
+  perform public.capture(current_setting('t.pq1'), 66.0000, -30.0, 5);
+  perform public.capture(current_setting('t.pq2'), 66.0002, -30.0, 5);
+  perform public.capture(current_setting('t.pq3'), 66.0004, -30.0, 5);
+  select x into v_quest from jsonb_array_elements(public.my_player_quests(66.0, -30.0)) x where x ->> 'id' = current_setting('t.pquest');
+  insert into perm_test.results (test, passed, detail)
+  values ('capturing every stop in order finishes the quest',
+          (v_quest ->> 'finished')::boolean and (v_quest ->> 'reached')::int = 3,
+          v_quest::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'finishing a quest earns 150 XP', count(*) = 1, count(*)::text
+from public.xp_log l where l.user_id = 'f4f4f4f4-0000-4000-8000-000000000034' and l.reason = 'quest_complete' and l.xp = 150;
+
+-- ===== Your own stop, and leaving =========================================
+-- P5 is also a friend of P2, and plays P2's shared quest, whose prize is P5's own
+-- rare coupon. P5 leaves it partway and comes back, then finishes it there.
+select private.befriend('f2f2f2f2-0000-4000-8000-000000000032', 'f5f5f5f5-0000-4000-8000-000000000035');
+update public.player_stats set last_capture_at = null where user_id = 'f5f5f5f5-0000-4000-8000-000000000035';
+select set_config('t.pq3_claimed', (select claimed::text from public.offers where drop_id = current_setting('t.pq3')), false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"f5f5f5f5-0000-4000-8000-000000000035","role":"authenticated"}', false);
+do $$
+declare v_quest jsonb; v_left boolean; v_xp integer; v_result jsonb;
+begin
+  perform perm_test.expect('your own drop is still yours when it isn''t a stop in someone else''s quest',
+    format('select public.capture(%L, 66.0008, -30.0, 5)', current_setting('t.pqn')), 'own_drop');
+  perform public.capture(current_setting('t.pq1'), 66.0000, -30.0, 5);
+  perform public.capture(current_setting('t.pq2'), 66.0002, -30.0, 5);
+  perform public.leave_quest('player_quest', current_setting('t.pquest'));
+  select (x ->> 'left')::boolean into v_left from jsonb_array_elements(public.my_player_quests(66.0, -30.0)) x
+  where x ->> 'id' = current_setting('t.pquest');
+  perform public.leave_quest('player_quest', current_setting('t.pquest'), false);
+  select x into v_quest from jsonb_array_elements(public.my_player_quests(66.0, -30.0)) x where x ->> 'id' = current_setting('t.pquest');
+  insert into perm_test.results (test, passed, detail)
+  values ('leaving a quest marks it left, and coming back keeps what was collected',
+          v_left and not (v_quest ->> 'left')::boolean and (v_quest ->> 'reached')::int = 2
+          and (v_quest -> 'next' ->> 'ownStop')::boolean and (v_quest -> 'stops' -> 2 ->> 'yours')::boolean,
+          coalesce(v_quest::text, 'not seen'));
+  perform perm_test.expect('leaving needs a kind it knows',
+    format($q$select public.leave_quest('tour', %L)$q$, current_setting('t.pquest')), 'bad_kind');
+
+  v_xp := (public.my_player() ->> 'xp')::int;
+  v_result := public.capture(current_setting('t.pq3'), 66.0004, -30.0, 5);
+  select x into v_quest from jsonb_array_elements(public.my_player_quests(66.0, -30.0)) x where x ->> 'id' = current_setting('t.pquest');
+  insert into perm_test.results (test, passed, detail)
+  values ('your own stop in a friend''s quest counts: no XP for it, and it finishes the quest',
+          (v_result ->> 'own')::boolean and (v_result ->> 'xp')::int = 0 and (v_quest ->> 'finished')::boolean
+          and (public.my_player() ->> 'xp')::int = v_xp + 150,
+          v_result::text || ' / xp ' || ((public.my_player() ->> 'xp')::int - v_xp));
+  perform perm_test.expect('your own coupon can''t be redeemed',
+    format('select public.start_redemption(%L::uuid)', v_result -> 'item' ->> 'id'), 'own_offer');
+  perform perm_test.expect('a finished quest can''t be left',
+    format($q$select public.leave_quest('player_quest', %L)$q$, current_setting('t.pquest')), 'quest_finished');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'your own copy uses none of the stock and can''t be traded',
+       o.claimed::text = current_setting('t.pq3_claimed') and not i.tradeable,
+       o.claimed || ' claimed, tradeable ' || i.tradeable
+from public.offers o join public.inventory i on i.drop_id = o.drop_id
+where o.drop_id = current_setting('t.pq3') and i.captured_by = 'f5f5f5f5-0000-4000-8000-000000000035';
+
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 232, count(*)::text || ' of 232'
+select 'every test recorded a result', count(*) = 342, count(*)::text || ' of 342'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -2259,7 +3192,8 @@ delete from auth.users where id in (
   'a5a5a5a5-0000-4000-8000-000000000015', 'b1b1b1b1-0000-4000-8000-000000000021',
   'b2b2b2b2-0000-4000-8000-000000000022', 'f1f1f1f1-0000-4000-8000-000000000031',
   'f2f2f2f2-0000-4000-8000-000000000032', 'f3f3f3f3-0000-4000-8000-000000000033',
-  'f4f4f4f4-0000-4000-8000-000000000034', 'f5f5f5f5-0000-4000-8000-000000000035');
+  'f4f4f4f4-0000-4000-8000-000000000034', 'f5f5f5f5-0000-4000-8000-000000000035',
+  'f6f6f6f6-0000-4000-8000-000000000036');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

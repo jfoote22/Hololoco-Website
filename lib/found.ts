@@ -58,9 +58,23 @@ export type FinderSearch = {
   error: string | null;
 };
 
+/**
+ * The finder's switch (private.finder_mode() in the database): off, a small daily test
+ * run while Hololoco isn't live, or the full search.
+ */
+export type FinderMode = "off" | "test" | "live";
+
 export type FinderState = {
+  mode: FinderMode;
   running: boolean;
-  lastRun: { id: number; status: string; createdAt: string; finishedAt: string | null; searches: FinderSearch[] } | null;
+  lastRun: {
+    id: number;
+    mode: "test" | "live";
+    status: string;
+    createdAt: string;
+    finishedAt: string | null;
+    searches: FinderSearch[];
+  } | null;
   costCents30Days: number;
 };
 
@@ -90,6 +104,7 @@ export function foundErrorText(error: DbError | Error): string {
   const message = error?.message ?? "";
   if (message.includes("not_allowed")) return "Only Hololoco staff can do that.";
   if (message.includes("already_over")) return "That event has already ended, so it can't go on the map.";
+  if (message.includes("finder_off")) return "The finder is switched off, so it can't search.";
   if (message.includes("already_running")) return "The finder is already searching. New events show up here as it finishes.";
   if (message.includes("not_found")) return "That event isn't there anymore. Reload the list.";
   if (message.includes("bad_location")) return "That spot isn't a real place on the map.";

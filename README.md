@@ -98,7 +98,7 @@ Then list any new object in `lib/library/objects.ts`, and add it to the `library
 
 ## How quests work
 
-- A quest chains offers from different businesses into stages: a common offer first, one or two uncommon ones, and a rare one last (3 or 4 stages). The database builds them by itself every 15 minutes (pg_cron job `build-quests`, `private.refresh_quests`), from offers whose businesses ticked "Let it be part of quests".
+- A quest chains offers from different businesses into stages: a common offer first, one or two uncommon ones, and a rare one last (3 or 4 stages). The database builds them by itself once a day, at 09:00 UTC (pg_cron job `build-quests`, `private.refresh_quests`), from offers whose businesses ticked "Let it be part of quests".
 - Every stage is live, in stock and from a different business, and the stages are open together at least 4 hours a week, in one time zone. One-time offers don't join. Each leg is at most a 20-minute walk (1.6 km); where businesses are spread out, as in rural areas, legs can stretch to 5 km and then 15 km. An offer is in one quest at a time.
 - The builder starts from each rare offer, the scarcest, and works back: the nearest uncommon offer, perhaps a second one before it, and the nearest common offer to start from. A quest is named after its first and last business.
 - A quest stays as built until a stage drops out (paused, sold out, taken down, out of quests, a different rarity, moved too far, or its hours no longer overlap). Then it's retired with the reason, and its other offers can join a new one. A stage taken down disappears from the public quest at once, before the next rebuild.
@@ -122,7 +122,7 @@ The Hololoco app calls Postgres functions only; [docs/app-api.md](docs/app-api.m
 - Redeeming: the player taps Redeem and shows a 6-digit code that lasts 10 minutes; the business types it in at `/redeem`. Only the business that made the offer can confirm it, and each code works once.
 - Trading: players find each other by handle and see only the items others put up for trade. A trade fails, moving nothing, if an item changed hands since. Items can be left on the map for anyone (they come back after 7 days) or discarded (an offer goes back in stock). The per-person limit counts captures, so whoever holds a traded offer can redeem it.
 - Events (the Events plan): a business makes a hunt or a trail from 2 to 20 of its own drops at `/events`, for up to 92 days, with XP for each stop, a bonus and points for finishing, and optionally one of its offers as the reward.
-- Every 10 minutes, `private.play_upkeep` returns items nobody picked up, expires week-old trades and clears old codes.
+- Once a day, at 09:00 UTC, `private.play_upkeep` returns items nobody picked up, expires week-old trades and clears old codes.
 - Offers can have a value that drops over time (`value_cents`, `decay_percent` every `decay_days`), like old Coupemon's coupons. `offer_value_now` works it out from the database's clock, so a phone's clock can't change it; the app shows it, and the business sees it at the counter.
 
 ## How the automatic photo check works
@@ -141,6 +141,17 @@ The Hololoco app calls Postgres functions only; [docs/app-api.md](docs/app-api.m
 - For offers it suggests a rarity, which the owner can take with one click in Your drops, and for any drop it can give a placement tip. Staff see its reasons and concerns in the review queue; owners see only its note to them.
 - While it's on, a job runs every minute (pg_cron, `private.retry_checks`): it sends again what nobody answered, retries failures, and after three attempts hands the drop to a person. Each account gets 40 checks a day; past that a person checks the rest. Every attempt, with what it said and the tokens it used, is in `drop_checks`. Automatic approvals go in the moderation log as "Automatic check".
 - The prompt and the answer's shape are in `supabase/functions/check-drop/check.ts`.
+
+## How the event finder works
+
+- Staff only. The `find-events` Edge Function asks Claude, through the Message Batches API, to search the web for events and giveaways around Austin: UT and pro sports, concerts, comedy, theater and art, festivals, food and drink, business events, giveaways and deals, and family and outdoor events. It stores what Claude finds as waiting. Staff approve or decline each one at `/review/found`. An approved event becomes a message drop, owned by the system account "Hololoco Events", that stays on the map until the event ends. The app reads them through `app_found_nearby`.
+- The finder has a switch. In the SQL editor, `select private.set_finder_mode('test');` sets it (the other settings are `'live'` and `'off'`).
+  - **Off:** no searches. Waiting events that end are still marked expired each morning.
+  - **Test**, while Hololoco isn't live: each morning, one run searches one topic, as far ahead as a live search, with a few searches and page reads, for at most 10 events. The topics take turns. A run costs a few cents. The morning's run is skipped while 5 or more found events are waiting, so nothing is spent on events nobody has looked at. "Search now" starts the same small run.
+  - **Live:** every topic that's due (each has its own cadence in `topics.ts`), with as many events as Claude can confirm. A search of all ten topics costs about $6.
+  - The sizes are in `supabase/functions/find-events/size.ts`.
+- Timing: `found-daily` runs at 09:00 UTC with the other daily jobs. While a run is open, `found-tick` wakes the Edge Function every five minutes, then switches itself off when nothing is open. A run usually takes 20 to 30 minutes. Every pg_cron run forces a 16 MB disk write on this project, so no job ticks when there's nothing to do.
+- Setup: deploy `supabase/functions/find-events` with JWT verification off and add the `ANTHROPIC_API_KEY` and `MAPBOX_TOKEN` Edge Function secrets. It uses the `project_url` vault secret from step 8. Then switch it on.
 
 ## How uploads work
 
@@ -180,7 +191,7 @@ lib/supabase/        Supabase clients for the browser and the server
 public/library/      generated GLB models and PNG thumbnails
 scripts/library/     the generators for public/library/
 supabase/migrations/ the schema and its rules
-supabase/functions/  check-drop and scan-photo, the automatic checks (Deno, deployed to Supabase, not Vercel)
+supabase/functions/  check-drop and scan-photo (the automatic checks) and find-events (the event finder): Deno, deployed to Supabase, not Vercel
 docs/app-api.md      the app's back end: every function the Unity app calls
 supabase/tests/      permission tests, run against a project
 ```

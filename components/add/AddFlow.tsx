@@ -524,7 +524,9 @@ function OfferFields({ offer, update }: { offer: DraftOffer; update: (change: Pa
         <span>
           <b className="block font-medium">People can trade it</b>
           <span className="text-muted">
-            They can swap it with other players or leave it on the map for someone else. Whoever holds it can redeem it.
+            They can swap it, send it to a friend or leave it on the map for someone else, and whoever holds it can
+            redeem it. Turn this off for first-visit deals and big giveaways: then only the person who picks it up can
+            use it.
           </span>
         </span>
       </label>

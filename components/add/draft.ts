@@ -2,6 +2,7 @@
 // signing in (including a sign-in link that reloads the page) and an accidental
 // tap away. Only the person's own browser ever holds it until they publish.
 
+import type { CollectibleRarity } from "@/lib/collections";
 import { limits } from "@/lib/drops/limits";
 import type { Audience, DropInput, DropType, MyDrop, OfferInput, OfferKind, Placement, Rarity, Timing, WeeklyBlock } from "@/lib/drops/types";
 import { library } from "@/lib/library/objects";
@@ -41,6 +42,29 @@ export type DraftOffer = {
   decayDays: number;
 };
 
+/** An object as an item in one of the person's collections (lib/collections.ts). */
+export type DraftCollectible = {
+  on: boolean;
+  collectionId: string | null;
+  rarity: CollectibleRarity;
+  copies: number;
+  /** On the map from afar, or hidden until a player is in range. */
+  onMap: boolean;
+  /** Editing: it was a collectible when it loaded, and this many copies were out. */
+  wasCollectible: boolean;
+  collected: number;
+};
+
+export const COLLECTIBLE_DEFAULTS: DraftCollectible = {
+  on: false,
+  collectionId: null,
+  rarity: "common",
+  copies: 10,
+  onMap: false,
+  wasCollectible: false,
+  collected: 0,
+};
+
 export type Draft = {
   version: 1;
   /** The drop being edited, or null for a new one. */
@@ -55,6 +79,10 @@ export type Draft = {
   /** Set when the drop uses a photo or model instead of objectId. */
   upload: DraftUpload | null;
   offer: DraftOffer;
+  /** Objects only. */
+  collectible: DraftCollectible;
+  /** "Add a new stop" on Trails: the trail it joins, at the end, once published. */
+  trailId?: string | null;
   placement: Placement | null;
   timeZone: string;
   timing: Timing;
@@ -102,6 +130,7 @@ export function newDraft(): Draft {
     look: "library",
     upload: null,
     offer: OFFER_DEFAULTS,
+    collectible: COLLECTIBLE_DEFAULTS,
     placement: null,
     timeZone: browserTimeZone(),
     timing: { kind: "always" },
@@ -121,6 +150,7 @@ export function loadDraft(): Draft | null {
       upload: draft.upload ?? null,
       look: draft.look ?? draft.upload?.kind ?? "library",
       offer: { ...OFFER_DEFAULTS, ...draft.offer },
+      collectible: { ...COLLECTIBLE_DEFAULTS, ...draft.collectible },
     };
   } catch {
     return null;
@@ -182,6 +212,17 @@ export function draftFromDrop(drop: MyDrop): Draft {
           decayDays: drop.offer.decayDays,
         }
       : OFFER_DEFAULTS,
+    collectible: drop.collectible
+      ? {
+          on: true,
+          collectionId: drop.collectible.collectionId,
+          rarity: drop.collectible.rarity,
+          copies: drop.collectible.copies,
+          onMap: drop.collectible.onMap,
+          wasCollectible: true,
+          collected: drop.collectible.copies - drop.collectible.remaining,
+        }
+      : COLLECTIBLE_DEFAULTS,
     placement: drop.placement,
     timeZone: drop.timeZone,
     timing: drop.timing,
@@ -276,6 +317,13 @@ export function problems(draft: Draft, step: Step): string[] {
     if (draft.description.trim().length > limits.descriptionMaxChars)
       found.push(`Keep the description to ${limits.descriptionMaxChars} characters.`);
     if (draft.type === "offer") found.push(...offerProblems(draft.offer));
+    if (draft.type === "object" && draft.collectible.on) {
+      if (!draft.collectible.collectionId) found.push("Choose the collection it's in, or make one on Collections first.");
+      if (!Number.isInteger(draft.collectible.copies) || draft.collectible.copies < 1)
+        found.push("Choose how many copies there will be: at least 1.");
+      else if (draft.collectible.copies < draft.collectible.collected)
+        found.push(`${draft.collectible.collected} copies have been collected already, so there can't be fewer.`);
+    }
     // Never fall back to a ready-made object the person didn't choose.
     if (draft.look !== "library" && draft.upload?.kind !== draft.look)
       found.push(

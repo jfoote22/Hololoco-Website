@@ -19,8 +19,10 @@ import { allowed, getMyPlan, type Allowed } from "@/lib/plans";
 import { library, libraryObject } from "@/lib/library/objects";
 import { forgetUpload } from "@/lib/upload/store";
 import type { DropType } from "@/lib/drops/types";
+import { CollectibleFields } from "./CollectibleFields";
 import {
   clearDraft,
+  COLLECTIBLE_DEFAULTS,
   draftFromDrop,
   loadDraft,
   newDraft,
@@ -47,17 +49,27 @@ const TYPES: { type: DropType; name: string; line: string }[] = [
 
 const subscribeToNothing = () => () => {};
 
-/** Reads ?edit=<id>; a different drop gets a fresh flow. */
+/** Reads ?edit=<id> (or ?collection=<id> for a new item in a collection); a different drop gets a fresh flow. */
 export function AddFlowRoute() {
-  const editId = useSearchParams().get("edit");
+  const params = useSearchParams();
+  const editId = params.get("edit");
+  const collectionId = editId ? null : params.get("collection");
+  const trailId = editId || collectionId ? null : params.get("trail");
   // The draft is in this browser's storage, which the server can't see. Drawing the
   // flow only once the page runs here keeps the two from disagreeing about the step.
   const inBrowser = useSyncExternalStore(subscribeToNothing, () => true, () => false);
   if (!inBrowser) return <p className="text-sm text-muted">Loading…</p>;
-  return <AddFlow key={editId ?? "new"} editId={editId} />;
+  return (
+    <AddFlow
+      key={editId ?? (collectionId ? `collection-${collectionId}` : trailId ? `trail-${trailId}` : "new")}
+      editId={editId}
+      collectionId={collectionId}
+      trailId={trailId}
+    />
+  );
 }
 
-function AddFlow({ editId }: { editId: string | null }) {
+function AddFlow({ editId, collectionId, trailId }: { editId: string | null; collectionId: string | null; trailId: string | null }) {
   const router = useRouter();
   const session = useSession();
   const { engine, status, setDraft: setDraftPin, reload } = useMap();
@@ -66,6 +78,13 @@ function AddFlow({ editId }: { editId: string | null }) {
   const [draft, setDraft] = useState<Draft>(() => {
     const saved = loadDraft();
     if (editId) return saved?.editing === editId ? saved : { ...newDraft(), editing: editId };
+    // "Add an item" on Collections: a new object in that collection.
+    if (collectionId)
+      return saved && !saved.editing && saved.collectible.collectionId === collectionId
+        ? saved
+        : { ...newDraft(), type: "object", collectible: { ...COLLECTIBLE_DEFAULTS, on: true, collectionId } };
+    // "Add a new stop" on Trails: a new drop of any kind, which joins that trail.
+    if (trailId) return saved && !saved.editing && saved.trailId === trailId ? saved : { ...newDraft(), trailId };
     return saved && !saved.editing ? saved : newDraft();
   });
   // An edit is ready once its drop has loaded, or when resuming a saved edit.
@@ -222,6 +241,7 @@ function AddFlow({ editId }: { editId: string | null }) {
         <div className="flex items-center justify-between gap-2">
           <p className="text-sm text-muted">
             Step {draft.step} of 3: {stepName(draft.step, draft.type)}
+            {draft.trailId && !draft.editing && " · a new stop on your trail"}
           </p>
           <button type="button" onClick={startOver} className={textButton}>
             {draft.editing ? "Cancel" : "Start over"}
@@ -260,6 +280,7 @@ function AddFlow({ editId }: { editId: string | null }) {
             onUploaded={(assetId) =>
               setDraft((d) => (d.upload ? { ...d, upload: { ...d.upload, assetId } } : d))
             }
+            onSaved={(id) => setDraft((d) => ({ ...d, editing: id }))}
             onPublished={onPublished}
           />
         ) : (
@@ -359,6 +380,14 @@ function WhatStep({ draft, update, preview, can }: StepProps & { preview: Upload
       </label>
 
       <LookPicker draft={draft} update={update} preview={preview} canModels={can.models} />
+
+      {draft.type === "object" && (
+        <CollectibleFields
+          value={draft.collectible}
+          editing={draft.editing}
+          update={(change) => update({ collectible: { ...draft.collectible, ...change } })}
+        />
+      )}
     </div>
   );
 }

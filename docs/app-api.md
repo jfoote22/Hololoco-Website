@@ -49,15 +49,25 @@ Returns:
 
 - `drops`: drops within the radius, nearest first, up to 200. Each is a drop
   plus `distance` (metres), `captured` (this player has one from it, or had one and used it; not if they threw it away),
-  `mine` (the player posted it), `quest` (`id`, `name`, `position`,
+  `mine` (the player posted it), `friend` (a friend of the player posted it), `quest` (`id`, `name`, `position`,
   `stageCount`, if it's a quest stage) and `events` (`id`, `title`,
   `position` for each live event it's a stop of).
+- `far`: what shows on the map from beyond the radius, nearest first, up to 100:
+  trails' first stops and collectibles that are on the map from afar, up to
+  10 km away, and the player's next stop on each trail they're on, up to 50 km
+  away. Each is a drop plus `distance`, `far` (true), `captured` and `mine`
+  (both false: neither the player's own drops nor what they've captured come
+  here). Show them as pins, but don't offer to capture them until the player
+  is in range: they're not in Scan.
 - `items`: items other players left on the map nearby (`id`, `kind`, `rarity`,
-  `title`, `drop`, `placement`, `distance`, `droppedAt`, `mine`).
+  `title`, `drop`, `placement`, `distance`, `droppedAt`, `mine`, `forFriends`
+  (left for its leaver's friends only), `friend` (a friend left it)).
 - `quests`: active quests starting within the radius, each with the player's
   `progress` (`stage` done, `completedAt`).
 - `events`: live events with a stop within the radius, with the player's
   `progress` (`found` stop ids, `completedAt`).
+- `social`: friend requests waiting (`requests`) and notes unread (`unread`),
+  for the Me tab's badge; null signed out.
 - `player`: the signed-in player (see `my_player`), or null.
 
 What shows up is decided here, so the app shouldn't filter further:
@@ -65,6 +75,10 @@ What shows up is decided here, so the app shouldn't filter further:
 - Rarer offers show up less often: an uncommon one on about 60% of days for a
   given player, a rare one on about 30%. It's steady for the whole day.
 - A quest's later stages show up only once the player has done the stage before.
+- A trail's later stops show up (and can be captured) only once the player has
+  captured the stop before. Its maker sees them all. A tour's stops all show.
+- A friends-only drop (`audience` `friends`) shows up only for its maker and the
+  maker's friends, and an item left for friends only for the leaver's friends.
 - An event's stops always show up while the event is on.
 
 Errors: `bad_location`.
@@ -109,7 +123,9 @@ Errors:
 | `quest_locked` | A later quest stage, before the one before it is done. |
 | `sold_out` | The offer has run out. |
 | `already_captured` | They have it (or had and used it) as many times as allowed, and nothing new to count. |
-| `bag_full` | The bag holds its limit (10 to start). Redeem, leave or throw something away first. |
+| `bag_full` | The bag's spaces for offers and objects are full (10 to start). Redeem, leave or throw something away first. |
+| `events_full` | The player's events are full (50 to start). |
+| `all_collected` | A collectible whose every copy has been captured. |
 
 ## The inventory
 
@@ -119,8 +135,20 @@ The player's items: held, left on the map, and redeemed in the last 30 days.
 Each item: `id`, `kind`, `rarity`, `title`, `status` (`held`, `dropped`,
 `redeemed`), `source` (`capture`, `trade`, `pick_up`, `reward`), `tradeable`,
 `forTrade`, `dropId`, `drop` (what the drop was when captured), `at`,
-`redeemedAt`, `redemption` (`code`, `expiresAt` while a code is good) and
-`onMap` (`lat`, `lng`, `expiresAt` while left on the map).
+`redeemedAt`, `redemption` (`code`, `expiresAt` while a code is good),
+`onMap` (`lat`, `lng`, `expiresAt` while left on the map), `shelf` and `copy`
+and `copies`.
+
+`shelf` is the bag's tab it goes on: `offers`, `objects`, `messages`,
+`events` (a found event: a message drop whose `drop.found` is set) or
+`collectibles` (a copy of a collection's item, whose `drop.collectible` is set,
+or a collection's award, whose `drop.award` is set).
+
+`copy` is its number: every capture of a drop is a numbered copy, #1 for the
+first person to capture it, and the drop stays on the map for the next. It
+stays with the item through trades and pick-ups; event rewards are numbered
+among that reward's copies, and your own drop picked back up has none (null).
+`copies` is how many copies of that drop there are so far.
 
 ### `discard_item(item_id)`
 
@@ -144,7 +172,7 @@ Picks the player's own drop (a message or 3D object) back up where it is: it
 goes in their bag as an item and off the map. The drop is paused, not deleted,
 so it stays in Your drops on the website. Returns `item`, `xp` (0) and `player`.
 Errors: `not_available` (not theirs, or not on the map), `own_offer` (offers
-are run from the website), `drop_in_use` (a stop in a live quest or event),
+are run from the website), `drop_in_use` (a stop in a live quest or event, or on a trail),
 `too_far`, `location_unclear`, `mock_location`, `bag_full`.
 
 ## Redeeming an offer
@@ -217,9 +245,131 @@ level started at), `nextLevelXp`, `captures`, `sightMetres`, `bagSlots`,
 `bagUsed`, `questsDone`, `eventsDone`, `tester` and `testMode` (only here: the
 `player` other calls return leaves them out).
 
-The bag holds `bagSlots` items at once (10 to start): capturing, picking up, an
-event reward and accepting a trade all answer `bag_full` when there's no room
-(`their_bag_full` when the other player has none).
+Only offers and objects use the bag's spaces: `bagSlots` at once (10 to start),
+with `bagUsed` in use. Events have their own: `eventSlots` (50 to start), with
+`eventsHeld`. Messages take no space. Capturing, picking up, an event reward
+and accepting a trade answer `bag_full` or `events_full` when there's no room
+(`their_bag_full`, `their_events_full` when the other player has none).
+
+## Collections
+
+Anyone can make collections on the website: sets of collectible objects. An item
+is an object drop with `collectible` in its JSON: `collectionId`, `collection`
+(its name), `style` (`series`, `tiered`, `limited` or `custom`),
+`position` and `count` (3 of 10), `rarity` (`common`, `uncommon`, `rare`,
+`ultra_rare` or `legendary`), `copies` (how many will ever exist),
+`remaining` and `onMap`. With `onMap` false (the usual) it shows up only within
+the player's sight, like any drop, and the website's public map leaves it out;
+the app tells the player when one comes into range. With `onMap` true it's on
+the map from up to 10 km away (`far` in `app_nearby`). Every item has a cap: up to 10 copies on Free, 100 on Plus, 1,000
+on Business and Events. Its rarity can't change, and its edition can't grow,
+once a copy is out. When the last copy is captured the drop leaves the map, and
+capturing it after that answers `all_collected`.
+
+A copy is an inventory item on the `collectibles` shelf, with the item's
+`rarity` and its `copy` number. Collectibles take no bag space. Holding one of
+each item at once (captured or traded for) gives the collection's award: an
+item with `drop.award` (`collectionId`, `collection`, `number`, `count`),
+numbered in the order people finished (`copy`), worth 100 XP, not tradeable.
+
+The website's calls: `my_collections()`, `save_collection(payload)`,
+`delete_collection(collection_id)`, `set_collectible(drop_id, collection_id,
+rarity, copies, on_map)` and `unset_collectible(drop_id)`.
+
+## Trails and tours
+
+Anyone can make trails and tours on the website: routes through their own drops
+(of any kind). A **tour** (`kind` `tour`) is open: every stop is on the map from
+afar (up to 10 km, in `far`), to visit in any order, and its stops' order is the
+suggested path. Capturing every stop finishes it. A **trail** (`kind` `trail`)
+is a scavenger hunt, like this: A stop has `trail` in its JSON: `trailId`,
+`trail` (its name), `kind`, `position` and `count` (stop 2 of 8). The first stop is on
+the map from afar. Each later stop shows up, and can be captured, only once the
+player has captured the stop before (stops they captured earlier, in any order,
+count). Then it's in `far` wherever the player is, up to 50 km away, so the app
+can draw the walking route to it. Capturing the last stop gives the trail's
+award: an item with `drop.award` (`trailId`, `trail`, `number`, `count`),
+numbered in the order people finished (`copy`), worth 100 XP, not tradeable, on
+the `collectibles` shelf. The maker can't take a stop back off the map.
+
+### `app_trails(lat, lng)`
+
+The trails for the Quests tab: the ones the player is on or has finished,
+anywhere, first, then ones starting within 10 km, nearest first, up to 50. Not
+the player's own. Each has `id`, `kind`, `title`, `description`, `awardTitle`,
+`owner` (`name`, `kind`), `count`, `reached` (a trail's stops done in a row from
+the first; a tour's stops done in any order), `award` (`number`, `at`; null until
+finished), `stops` (`position`, `title`, `done`, and for a tour `lat` and `lng`;
+a trail's `title` is null for stops after the next one) and `next` (the next
+stop's drop, with `distance`: a tour's nearest stop not captured yet; null when
+finished or when it isn't on the map right now). Errors: `bad_location`.
+
+The website's calls: `my_trails()`, `save_trail(payload)`,
+`delete_trail(trail_id)`, `set_trail_stops(trail_id, drop_ids)` and
+`add_trail_stop(trail_id, drop_id)`; `save_trail` takes `kind`. Plans allow 1
+trail or tour of up to 10 stops on Free, 5 of 25 on Plus, and 25 of 50 on
+Business and Events.
+
+## Quests players make
+
+A player builds a quest in the app from coupons that businesses opted into quests:
+3 to 6 stops, each from a different business, each within 5 km of the one before,
+ending in a rare coupon (the prize). Its maker can share it with friends. Progress
+is the stops captured in a row from the first; capturing the last one finishes it
+(150 XP). Its stops always show for players who can see it, whatever their rarity,
+and can be captured even when they're later stages of one of Hololoco's own quests.
+
+- `quest_options(lat, lng)`: coupons open for quests within 5 km, nearest first.
+- `save_player_quest(payload)`: `{id?, title, shared, stops: [drop ids]}`. Errors:
+  `quest_title`, `quest_stop_count`, `quest_stop_twice`, `quest_stop_not_open`,
+  `quest_same_business`, `quest_last_not_rare`, `quest_stops_too_far`,
+  `limit_player_quests` (20), `quest_not_found`.
+- `share_player_quest(quest_id, shared)`, `delete_player_quest(quest_id)`.
+- `my_player_quests(lat, lng)`: yours and friends' shared ones: `id`, `title`,
+  `shared`, `mine`, `owner`, `count`, `reached`, `finished`, `stops` (`position`,
+  `dropId`, `title`, `business`, `rarity`, `savings`, `lat`, `lng`, `live`, `done`)
+  and `next` (the next stop's drop, with `distance`).
+
+## The Events list
+
+Events (found events' drops, from `app_found_nearby`) aren't captured or shown in
+AR: capturing one answers `event_add_instead`. From anywhere, a player adds an
+event to their list or marks it interesting, and the app's Events screen shows
+what's on around them (`app_found_nearby` with a wide radius) and their list.
+
+- `mark_event(drop_id, status)`: `status` is `added`, `interested`, or null to
+  take it off. Errors: `not_an_event`, `bad_status`, `limit_events` (200).
+- `my_event_list()`: each event's drop with `mark`, `markedAt`, `over` (it has
+  ended) and `live` (still on the map), soonest first.
+
+Events captured before this change moved to the list as `added`.
+
+## Friends
+
+Players become friends by request, by trading name (`handle`), and send each
+other notes: text up to 500 characters with no links, and optionally an item
+from the bag as a gift (it must be tradeable, and their bag needs room).
+Strangers can't send notes. Drops can be for friends only (`audience`
+`friends` in `save_drop`), and so can items left on the map (`for_friends`).
+
+- `my_friends()`: `handle` (yours), `friends` (`id`, `handle`, `name`, `since`,
+  `unread`, `last`: `body`, `at`, `mine`, `gift`), `incoming` and `outgoing`
+  requests (`id`, `handle`, `name`, `at`) and `blocked`.
+- `request_friend(handle)`: asking someone who already asked you makes you
+  friends. Errors: `player_not_found` (nobody by that name, or they blocked
+  you), `own_handle`, `player_blocked` (you blocked them), `already_friends`,
+  `limit_requests` (50 waiting).
+- `answer_friend(user_id, accept)`, `remove_friend(user_id)` (also takes back a
+  request), `block_player(user_id)` (ends the friendship and any requests; they
+  can't find you), `unblock_player(user_id)`. Each answers like `my_friends`.
+- `send_note(to_id, body, item_id = null)`: answers the note (`id`, `mine`,
+  `body`, `item`, `at`, `read`). Errors: `not_friends`, `empty_note`,
+  `note_too_long`, `note_links`, `limit_notes` (200 a day), `item_not_found`,
+  `item_not_available`, `not_tradeable`, `their_bag_full`, `their_events_full`.
+- `my_notes(friend_id)`: `friend` and the last 100 `notes`, oldest first; marks
+  theirs read.
+- `report_note(note_id, reason)`: hides it from you and keeps it for staff.
+- `drop_item(item_id, lat, lng, mock, for_friends = false)`.
 
 ## Mock locations and testers
 

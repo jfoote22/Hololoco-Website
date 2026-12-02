@@ -4,6 +4,8 @@
 import type {
   AssetFiles,
   Audience,
+  Collectible,
+  TrailPlace,
   DropCheck,
   DropType,
   Look,
@@ -60,6 +62,10 @@ export type DropJson = {
   photoCheck?: PhotoCheckState | PhotoCheck | null;
   /** Only from my_drops: captures and redemptions. */
   stats?: { captures: number; redeemed: number | null } | null;
+  /** An object that's an item in a collection. */
+  collectible?: Collectible | null;
+  /** A stop on a trail. */
+  trail?: TrailPlace | null;
 };
 
 type NewOfferFields = "kind" | "category" | "tradeable" | "valueCents" | "decayPercent" | "decayDays" | "valueNowCents";
@@ -112,6 +118,8 @@ export function myDropFromJson(j: DropJson): MyDrop {
     quest: j.quest ?? null,
     photoCheck: typeof j.photoCheck === "string" ? j.photoCheck : (j.photoCheck?.state ?? null),
     stats: j.stats ?? null,
+    collectible: j.collectible ? { ...j.collectible, onMap: j.collectible.onMap === true } : null,
+    trail: j.trail ?? null,
   };
 }
 

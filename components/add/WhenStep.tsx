@@ -72,6 +72,31 @@ export function WhenStep({ draft, update }: Props) {
         ))}
       </fieldset>
 
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-2 text-sm font-semibold">Who sees it?</legend>
+        {(
+          [
+            ["everyone", "Everyone", "Anyone who comes by in the app."],
+            ["friends", "Only my friends", "Your friends in the app see it and can collect it. It's left off the public map."],
+            ...(draft.audience === "link" ? ([["link", "Only people with its link", "It isn't on the map."]] as const) : []),
+          ] as const
+        ).map(([audience, name, line]) => (
+          <label key={audience} className={choiceCard}>
+            <input
+              type="radio"
+              name="audience"
+              checked={draft.audience === audience}
+              onChange={() => update({ audience })}
+              className="mt-1 accent-accent"
+            />
+            <span className="text-sm">
+              <b className="block">{name}</b>
+              <span className="text-muted">{line}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
       {timing.kind === "once" && (
         <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
           <label className={labelClass}>

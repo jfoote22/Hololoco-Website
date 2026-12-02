@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { signOut, useSession } from "@/components/auth/session";
 import { SkinPicker } from "@/components/SkinPicker";
 import { DropThumb } from "@/components/DropThumb";
+import { Fold } from "@/components/Fold";
 import { useMap } from "@/components/map/MapProvider";
 import { SheetHeight } from "@/components/map/SheetHeight";
 import { FoundEventsLink } from "@/components/review/FoundEventsLink";
@@ -20,6 +21,7 @@ import { primaryButton, textButton } from "@/components/ui";
 import { Welcome } from "./Welcome";
 import { offerCountText, rarityLabel, rarityText, timingText, typeLabel, valueText } from "@/lib/drops/format";
 import { attachPreviews } from "@/lib/assets";
+import { rarityName } from "@/lib/collections";
 import { deleteDrop, getProfile, getStanding, listMyDrops, setPaused, setRarity, type Standing } from "@/lib/drops/mine";
 import type { MyDrop, Rarity } from "@/lib/drops/types";
 import { allowed, planNames } from "@/lib/plans";
@@ -72,6 +74,7 @@ function statusOf(drop: MyDrop, suspended: boolean): { word: string; tone: strin
   }
   if (drop.paused) return { word: "Paused", tone: "text-muted", line: "Hidden until you resume it." };
   if (drop.audience === "link") return { word: "Live, link only", tone: "text-good" };
+  if (drop.audience === "friends") return { word: "Live, friends only", tone: "text-good", line: "Only your friends see it in the app." };
   if (!drop.openNow) return { word: "Live, outside its hours", tone: "text-good", line: timingText(drop.timing) ?? undefined };
   return { word: "Live", tone: "text-good" };
 }
@@ -219,6 +222,116 @@ export function YourDrops() {
 
   const justAdded = added ? mine?.drops?.find((d) => d.id === added) : undefined;
   const suspended = mine?.standing?.standing === "suspended";
+  const grouped = mine?.drops && mine.drops.length > 0 ? groupDrops(mine.drops) : null;
+
+  /** One drop in the list, with its status and what can be done with it. */
+  const row = (drop: MyDrop) => {
+    const status = statusOf(drop, suspended);
+    return (
+      <li key={drop.id} className="flex flex-col gap-2 py-3">
+        <div className="flex items-start gap-3">
+          <DropThumb drop={drop} />
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate font-semibold">{drop.title}</span>
+            <span className="text-[13px] text-muted">
+              {typeLabel[drop.type]} · <b className={`font-semibold ${status.tone}`}>{status.word}</b>
+            </span>
+            {drop.offer && (
+              <span className="text-[13px] text-muted">
+                {drop.offer.savings} · {offerCountText(drop.offer)} · {rarityText(drop.offer)}
+              </span>
+            )}
+            {drop.offer && valueText(drop.offer) && (
+              <span className="text-[13px] text-muted">{valueText(drop.offer)}</span>
+            )}
+            {drop.stats && drop.stats.captures > 0 && (
+              <span className="text-[13px] text-muted">
+                {drop.stats.captures === 1 ? "Collected once" : `Collected ${drop.stats.captures} times`}
+                {drop.offer && drop.stats.redeemed !== null ? ` · ${drop.stats.redeemed} redeemed` : ""}
+              </span>
+            )}
+            {status.line && <span className="text-[13px] text-muted">{status.line}</span>}
+            {drop.quest && drop.review === "approved" && !suspended && (
+              <span className="text-[13px] text-muted">
+                Stage {drop.quest.position} of {drop.quest.stageCount} in a quest
+              </span>
+            )}
+            {drop.collectible && (
+              <span className="text-[13px] text-muted">
+                {drop.collectible.position} of {drop.collectible.count} in {drop.collectible.collection} ·{" "}
+                {rarityName(drop.collectible.rarity)} ·{" "}
+                {drop.collectible.onMap ? "on the map from afar" : "hidden until close"}
+              </span>
+            )}
+            {drop.trail && (
+              <span className="text-[13px] text-muted">
+                {drop.trail.kind === "tour"
+                  ? `In the community set ${drop.trail.trail}`
+                  : `Stop ${drop.trail.position} of ${drop.trail.count} of the hunt ${drop.trail.trail}`}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {openQuest?.dropId === drop.id && <QuestStages quest={openQuest.quest} highlight={drop.id} />}
+
+        <CheckTips drop={drop} busy={busy === drop.id} onUseRarity={(rarity) => changeRarity(drop, rarity)} />
+
+        {confirming === drop.id ? (
+          <div className="flex flex-wrap items-center gap-x-3 rounded-lg bg-wash px-3 py-1">
+            <span className="text-sm">Delete this drop? This can&apos;t be undone.</span>
+            <button
+              type="button"
+              disabled={busy === drop.id}
+              onClick={() => remove(drop)}
+              className={`${textButton} text-rejected`}
+            >
+              Delete
+            </button>
+            <button type="button" onClick={() => setConfirming(null)} className={textButton}>
+              Keep it
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-x-3">
+            <button type="button" onClick={() => showOnMap(drop)} className={textButton}>
+              Show on the map
+            </button>
+            {drop.quest && drop.review === "approved" && !suspended && (
+              <button
+                type="button"
+                disabled={busy === drop.id}
+                aria-expanded={openQuest?.dropId === drop.id}
+                onClick={() => toggleQuest(drop)}
+                className={textButton}
+              >
+                {openQuest?.dropId === drop.id ? "Hide the quest" : "Show the quest"}
+              </button>
+            )}
+            {!suspended && (
+              <Link href={`/add?edit=${drop.id}`} className={textButton}>
+                Edit
+              </Link>
+            )}
+            {drop.review !== "rejected" && !suspended && (
+              <button
+                type="button"
+                disabled={busy === drop.id}
+                onClick={() => togglePause(drop)}
+                className={textButton}
+              >
+                {drop.paused ? "Resume" : "Pause"}
+              </button>
+            )}
+            <button type="button" onClick={() => setConfirming(drop.id)} className={`${textButton} text-muted`}>
+              Delete
+            </button>
+          </div>
+        )}
+      </li>
+    );
+  };
+
 
   return (
     <>
@@ -272,6 +385,12 @@ export function YourDrops() {
             Events
           </Link>
         )}
+        <Link href="/collections" className={textButton}>
+          Collections
+        </Link>
+        <Link href="/trails" className={textButton}>
+          Hunts and tours
+        </Link>
       </nav>
       {saved && (
         <p role="status" className="rounded-lg bg-accent-wash px-3 py-2.5 text-sm">
@@ -300,101 +419,23 @@ export function YourDrops() {
       {mine?.error && <p className="text-sm text-rejected">{mine.error}</p>}
       {mine?.drops?.length === 0 && <p className="text-sm text-muted">You haven&apos;t added anything yet.</p>}
 
-      {mine?.drops && mine.drops.length > 0 && (
-        <ul className="flex flex-col divide-y divide-line">
-          {mine.drops.map((drop) => {
-            const status = statusOf(drop, suspended);
-            return (
-              <li key={drop.id} className="flex flex-col gap-2 py-3">
-                <div className="flex items-start gap-3">
-                  <DropThumb drop={drop} />
-                  <div className="flex min-w-0 flex-col">
-                    <span className="truncate font-semibold">{drop.title}</span>
-                    <span className="text-[13px] text-muted">
-                      {typeLabel[drop.type]} · <b className={`font-semibold ${status.tone}`}>{status.word}</b>
-                    </span>
-                    {drop.offer && (
-                      <span className="text-[13px] text-muted">
-                        {drop.offer.savings} · {offerCountText(drop.offer)} · {rarityText(drop.offer)}
-                      </span>
-                    )}
-                    {drop.offer && valueText(drop.offer) && (
-                      <span className="text-[13px] text-muted">{valueText(drop.offer)}</span>
-                    )}
-                    {drop.stats && drop.stats.captures > 0 && (
-                      <span className="text-[13px] text-muted">
-                        {drop.stats.captures === 1 ? "Collected once" : `Collected ${drop.stats.captures} times`}
-                        {drop.offer && drop.stats.redeemed !== null ? ` · ${drop.stats.redeemed} redeemed` : ""}
-                      </span>
-                    )}
-                    {status.line && <span className="text-[13px] text-muted">{status.line}</span>}
-                    {drop.quest && drop.review === "approved" && !suspended && (
-                      <span className="text-[13px] text-muted">
-                        Stage {drop.quest.position} of {drop.quest.stageCount} in a quest
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {openQuest?.dropId === drop.id && <QuestStages quest={openQuest.quest} highlight={drop.id} />}
-
-                <CheckTips drop={drop} busy={busy === drop.id} onUseRarity={(rarity) => changeRarity(drop, rarity)} />
-
-                {confirming === drop.id ? (
-                  <div className="flex flex-wrap items-center gap-x-3 rounded-lg bg-wash px-3 py-1">
-                    <span className="text-sm">Delete this drop? This can&apos;t be undone.</span>
-                    <button
-                      type="button"
-                      disabled={busy === drop.id}
-                      onClick={() => remove(drop)}
-                      className={`${textButton} text-rejected`}
-                    >
-                      Delete
-                    </button>
-                    <button type="button" onClick={() => setConfirming(null)} className={textButton}>
-                      Keep it
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-x-3">
-                    <button type="button" onClick={() => showOnMap(drop)} className={textButton}>
-                      Show on the map
-                    </button>
-                    {drop.quest && drop.review === "approved" && !suspended && (
-                      <button
-                        type="button"
-                        disabled={busy === drop.id}
-                        aria-expanded={openQuest?.dropId === drop.id}
-                        onClick={() => toggleQuest(drop)}
-                        className={textButton}
-                      >
-                        {openQuest?.dropId === drop.id ? "Hide the quest" : "Show the quest"}
-                      </button>
-                    )}
-                    {!suspended && (
-                      <Link href={`/add?edit=${drop.id}`} className={textButton}>
-                        Edit
-                      </Link>
-                    )}
-                    {drop.review !== "rejected" && !suspended && (
-                      <button
-                        type="button"
-                        disabled={busy === drop.id}
-                        onClick={() => togglePause(drop)}
-                        className={textButton}
-                      >
-                        {drop.paused ? "Resume" : "Pause"}
-                      </button>
-                    )}
-                    <button type="button" onClick={() => setConfirming(drop.id)} className={`${textButton} text-muted`}>
-                      Delete
-                    </button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+      {grouped && grouped.groups.map((g) => (
+        <Fold
+          key={g.key}
+          open={g.drops.some((d) => d.id === added || d.id === saved)}
+          title={g.title}
+          detail={`${g.kind === "collection" ? "Collection" : g.kind === "tour" ? "Community set" : "Hunt"} · ${g.drops.length} ${
+            g.kind === "collection" ? (g.drops.length === 1 ? "item" : "items") : g.drops.length === 1 ? "stop" : "stops"
+          }`}
+        >
+          <ul className="flex flex-col divide-y divide-line">{g.drops.map(row)}</ul>
+          <Link href={g.kind === "collection" ? "/collections" : "/trails"} className={textButton}>
+            {g.kind === "collection" ? "Open Collections" : "Open Hunts and tours"}
+          </Link>
+        </Fold>
+      ))}
+      {grouped && grouped.loose.length > 0 && (
+        <ul className="flex flex-col divide-y divide-line">{grouped.loose.map(row)}</ul>
       )}
 
       <div className="mt-auto border-t border-line pt-3">
@@ -409,6 +450,35 @@ export function YourDrops() {
       </div>
     </>
   );
+}
+
+type DropGroup = { key: string; kind: "collection" | "trail" | "tour"; title: string; drops: MyDrop[] };
+
+/**
+ * A collection's items, and a trail's stops, go together under its name, in their
+ * order; a drop in both goes with its collection. Everything else stays as it was.
+ */
+function groupDrops(drops: MyDrop[]): { groups: DropGroup[]; loose: MyDrop[] } {
+  const groups = new Map<string, DropGroup>();
+  const loose: MyDrop[] = [];
+  for (const drop of drops) {
+    const key = drop.collectible ? `c:${drop.collectible.collectionId}` : drop.trail ? `t:${drop.trail.trailId}` : null;
+    if (!key) {
+      loose.push(drop);
+      continue;
+    }
+    const group = groups.get(key) ?? {
+      key,
+      kind: drop.collectible ? ("collection" as const) : drop.trail?.kind === "tour" ? ("tour" as const) : ("trail" as const),
+      title: drop.collectible?.collection ?? drop.trail?.trail ?? "",
+      drops: [],
+    };
+    group.drops.push(drop);
+    groups.set(key, group);
+  }
+  const at = (d: MyDrop, g: DropGroup) => (g.kind === "collection" ? d.collectible?.position : d.trail?.position) ?? 0;
+  for (const g of groups.values()) g.drops.sort((a, b) => at(a, g) - at(b, g));
+  return { groups: [...groups.values()], loose };
 }
 
 /** Why this account's drops wait for a person, or why it can't add any. */

@@ -123,7 +123,7 @@ Errors:
 | `quest_locked` | A later quest stage, before the one before it is done. |
 | `sold_out` | The offer has run out. |
 | `already_captured` | They have it (or had and used it) as many times as allowed, and nothing new to count. |
-| `bag_full` | The bag's spaces for offers and objects are full (10 to start). Redeem, leave or throw something away first. |
+| `bag_full` | The bag's spaces for offers are full (10 to start). Redeem one, or drop one on the map, first. |
 | `events_full` | The player's events are full (50 to start). |
 | `all_collected` | A collectible whose every copy has been captured. |
 
@@ -245,9 +245,11 @@ level started at), `nextLevelXp`, `captures`, `sightMetres`, `bagSlots`,
 `bagUsed`, `questsDone`, `eventsDone`, `tester` and `testMode` (only here: the
 `player` other calls return leaves them out).
 
-Only offers and objects use the bag's spaces: `bagSlots` at once (10 to start),
-with `bagUsed` in use. Events have their own: `eventSlots` (50 to start), with
-`eventsHeld`. Messages take no space. Capturing, picking up, an event reward
+Only offers use the bag's spaces (since 2026-12-02): `bagSlots` at once (10 to
+start), with `bagUsed` in use. They're for coupons worth real goods and services.
+Events have their own: `eventSlots` (50 to start), with `eventsHeld`. Objects,
+collection items, messages and awards take no space. An award for a hunt or a
+community set says which in `award.kind` (`trail` or `tour`). Capturing, picking up, an event reward
 and accepting a trade answer `bag_full` or `events_full` when there's no room
 (`their_bag_full`, `their_events_full` when the other player has none).
 

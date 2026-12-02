@@ -2196,29 +2196,33 @@ select 'a copy keeps its number, and copies says how many there are now',
        (public.item_to_json(i) ->> 'copy')::int = 1 and (public.item_to_json(i) ->> 'copies')::int = 2, public.item_to_json(i)::text
 from public.inventory i where i.id = (current_setting('t.c1_first')::jsonb -> 'item' ->> 'id')::uuid;
 
--- Shelves: T's bag is full, and T has room for one event. Rows go straight in, as
--- the database owner on T's behalf, so the space check runs as for T.
+-- Shelves: T's bag is full of offers (one goes in first, by the database owner), and T
+-- has room for one event. Rows go straight in, as the database owner on T's behalf, so
+-- the space check runs as for T.
+insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'offer', '{"title": "A coupon"}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036');
 update public.player_stats set bag_slots = private.bag_used('f6f6f6f6-0000-4000-8000-000000000036'), event_slots = 1
 where user_id = 'f6f6f6f6-0000-4000-8000-000000000036';
 select set_config('request.jwt.claims', '{"sub":"f6f6f6f6-0000-4000-8000-000000000036","role":"authenticated"}', false);
 insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values
   ('f6f6f6f6-0000-4000-8000-000000000036', 'message', '{"title": "A note", "found": null}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036'),
-  ('f6f6f6f6-0000-4000-8000-000000000036', 'message', '{"title": "A show", "found": {"title": "A show"}}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036');
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'message', '{"title": "A show", "found": {"title": "A show"}}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036'),
+  ('f6f6f6f6-0000-4000-8000-000000000036', 'object', '{"title": "A thing"}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036');
 do $$ begin
   perform perm_test.expect('events have their own spaces',
     $q$insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values ('f6f6f6f6-0000-4000-8000-000000000036', 'message',
        '{"title": "Another show", "found": {"title": "Another show"}}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036')$q$, 'events_full');
-  perform perm_test.expect('offers and objects use the bag''s spaces',
-    $q$insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values ('f6f6f6f6-0000-4000-8000-000000000036', 'object',
-       '{"title": "A thing"}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036')$q$, 'bag_full');
+  perform perm_test.expect('only offers use the bag''s spaces',
+    $q$insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values ('f6f6f6f6-0000-4000-8000-000000000036', 'offer',
+       '{"title": "Another coupon"}', 'capture', 'f6f6f6f6-0000-4000-8000-000000000036')$q$, 'bag_full');
 end $$;
 select set_config('request.jwt.claims', '', false);
 
 insert into perm_test.results (test, passed, detail)
-select 'messages take no space, with a full bag; each item says its shelf',
+select 'messages and objects take no space, with a full bag; each item says its shelf',
        count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'messages') = 1
        and count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'events') = 1
-       and count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'objects') >= 1,
+       and count(*) filter (where public.item_to_json(i) ->> 'shelf' = 'objects') >= 2,
        string_agg(public.item_to_json(i) ->> 'shelf', ', ')
 from public.inventory i where i.owner_id = 'f6f6f6f6-0000-4000-8000-000000000036' and i.status = 'held';
 
@@ -2441,6 +2445,7 @@ begin
   insert into perm_test.results (test, passed, detail)
   values ('the last stop finishes the trail: a numbered award, not for trading, and 100 XP',
           (v_award ->> 'copy')::int = 1 and not (v_award ->> 'tradeable')::boolean and v_award ->> 'shelf' = 'collectibles'
+          and v_award -> 'drop' -> 'award' ->> 'kind' = 'trail'
           and v_award ->> 'title' = 'Test murals complete' and (public.my_player() ->> 'xp')::int = v_xp + 115
           and (v_trails -> 0 ->> 'reached')::int = 3 and (v_trails -> 0 -> 'award' ->> 'number')::int = 1
           and v_trails -> 0 -> 'next' = 'null'::jsonb,
@@ -2686,6 +2691,8 @@ begin
   insert into perm_test.results (test, passed, detail)
   values ('capturing every stop of a tour finishes it, with its award and 100 XP',
           (select (t -> 'award' ->> 'number')::int = 1 from jsonb_array_elements(v_trails) t where t ->> 'id' = current_setting('t.tour'))
+          and exists (select 1 from public.my_inventory() j
+                      where j -> 'drop' -> 'award' ->> 'trailId' = current_setting('t.tour') and j -> 'drop' -> 'award' ->> 'kind' = 'tour')
           and (public.my_player() ->> 'xp')::int = v_xp + 110,
           v_trails::text || ' / xp ' || ((public.my_player() ->> 'xp')::int - v_xp));
   perform perm_test.expect('a finished hunt or set can''t be left',
@@ -2864,26 +2871,39 @@ reset role;
 select set_config('request.jwt.claims', '', false);
 
 -- ===== Sight and bag space ================================================
--- P3 holds two items (i2 and i5). With room for two, a third won't fit; with
--- 50 m of sight, only the drops within 50 m show up.
+-- P3's bag is full of offers (one goes in first, by the database owner): one more offer
+-- won't fit, though an object still does. With 50 m of sight, only the drops within
+-- 50 m show up.
 
-update public.player_stats set bag_slots = 2, sight_m = 50, last_capture_at = null
+insert into public.inventory (owner_id, kind, snapshot, source, captured_by) values
+  ('f3f3f3f3-0000-4000-8000-000000000033', 'offer', '{"title": "A coupon"}', 'capture', 'f3f3f3f3-0000-4000-8000-000000000033');
+update public.player_stats set bag_slots = private.bag_used('f3f3f3f3-0000-4000-8000-000000000033'), sight_m = 50, last_capture_at = null
 where user_id = 'f3f3f3f3-0000-4000-8000-000000000033';
+select set_config('t.bo', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'offer', 61.0003), false);
+select set_config('t.bob', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031', 'object', 61.0003), false);
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"f3f3f3f3-0000-4000-8000-000000000033","role":"authenticated"}', false);
 do $$
-declare v_near jsonb;
+declare
+  v_near jsonb;
+  v_object jsonb;
 begin
-  perform perm_test.expect('a full bag takes nothing more',
-    format('select public.capture(%L, 61.0004, -30.0, 5)', current_setting('t.ob1')), 'bag_full');
+  perform perm_test.expect('a bag full of offers takes no more offers',
+    format('select public.capture(%L, 61.0003, -30.0, 5)', current_setting('t.bo')), 'bag_full');
   v_near := public.app_nearby(61.0, -30.0, 1500);
   insert into perm_test.results (test, passed, detail)
   values ('players see drops only as far as their sight',
           (v_near ->> 'radius')::int = 50
           and not exists (select 1 from jsonb_array_elements(v_near -> 'drops') x where x ->> 'id' = current_setting('t.ob2'))
           and exists (select 1 from jsonb_array_elements(v_near -> 'drops') x where x ->> 'id' = current_setting('t.ob1'))
-          and (public.my_player() ->> 'bagUsed')::int = 2 and (public.my_player() ->> 'bagSlots')::int = 2,
+          and (public.my_player() ->> 'bagUsed')::int = (public.my_player() ->> 'bagSlots')::int,
           v_near ->> 'radius');
+  v_object := public.capture(current_setting('t.bob'), 61.0003, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('an object still fits in a bag full of offers: objects take none of its spaces',
+          v_object -> 'item' ->> 'shelf' = 'objects'
+          and (public.my_player() ->> 'bagUsed')::int = (public.my_player() ->> 'bagSlots')::int,
+          v_object::text);
 end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
@@ -3176,7 +3196,7 @@ where o.drop_id = current_setting('t.pq3') and i.captured_by = 'f5f5f5f5-0000-40
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 342, count(*)::text || ' of 342'
+select 'every test recorded a result', count(*) = 343, count(*)::text || ' of 343'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================

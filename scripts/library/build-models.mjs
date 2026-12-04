@@ -1,6 +1,7 @@
-// Builds the ready-made object library as GLB files in public/library/.
-// Each object is made from simple shapes, scaled to fit a 1 m box, centred,
-// and sitting on y = 0, so a drop's size and height map straight onto it.
+// Builds the library objects still made from simple shapes (the star and the speech
+// bubble) as GLB files in public/library/. Each is scaled to fit a 1 m box, centred,
+// and sitting on y = 0, so a drop's size and height map straight onto it. The rest
+// of the library are hand-made models brought in by import-models.mjs.
 //
 // Run: node scripts/library/build-models.mjs
 // Then: node scripts/library/render-thumbnails.mjs (needs Chrome) for the PNG thumbnails.
@@ -36,53 +37,6 @@ const mesh = (geometry, material, x = 0, y = 0, z = 0) => {
 const EXTRUDE = { depth: 0.22, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 };
 
 const build = {
-  pizza() {
-    const slice = new THREE.Shape();
-    slice.moveTo(0, -0.62);
-    slice.lineTo(0.46, 0.34);
-    slice.quadraticCurveTo(0, 0.56, -0.46, 0.34);
-    slice.closePath();
-    const crust = new THREE.Shape();
-    crust.moveTo(0.5, 0.33);
-    crust.quadraticCurveTo(0, 0.58, -0.5, 0.33);
-    crust.lineTo(-0.5, 0.45);
-    crust.quadraticCurveTo(0, 0.72, 0.5, 0.45);
-    crust.closePath();
-    const bevel = { bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 1 };
-    const g = new THREE.Group();
-    g.add(mesh(new THREE.ExtrudeGeometry(slice, { depth: 0.1, ...bevel }), std(0xf5c542)));
-    g.add(mesh(new THREE.ExtrudeGeometry(crust, { depth: 0.16, ...bevel }), std(0xc98a3a), 0, 0, -0.02));
-    for (const [x, y] of [[0, 0.22], [-0.17, 0.05], [0.14, -0.02], [0.02, -0.28]]) {
-      const pepperoni = mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.03, 18), std(0xc8352b), x, y, 0.13);
-      pepperoni.rotation.x = Math.PI / 2;
-      g.add(pepperoni);
-    }
-    return g;
-  },
-
-  cup() {
-    const g = new THREE.Group();
-    g.add(mesh(new THREE.CylinderGeometry(0.42, 0.3, 1, 28), std(0xffffff), 0, 0.5, 0));
-    g.add(mesh(new THREE.CylinderGeometry(0.39, 0.39, 0.02, 28), std(0x6b3f22), 0, 0.97, 0));
-    g.add(mesh(new THREE.CylinderGeometry(0.385, 0.33, 0.34, 28), std(0x7a4b2a), 0, 0.46, 0));
-    g.add(mesh(new THREE.TorusGeometry(0.21, 0.055, 10, 24), std(0xffffff), 0.46, 0.55, 0));
-    return g;
-  },
-
-  gift() {
-    const g = new THREE.Group();
-    g.add(mesh(new THREE.BoxGeometry(1, 0.78, 1), std(0x00a5b5), 0, 0.39, 0));
-    g.add(mesh(new THREE.BoxGeometry(1.08, 0.18, 1.08), std(0x00b9c9), 0, 0.86, 0));
-    g.add(mesh(new THREE.BoxGeometry(0.2, 0.98, 1.1), std(0xffc93c), 0, 0.48, 0));
-    g.add(mesh(new THREE.BoxGeometry(1.1, 0.98, 0.2), std(0xffc93c), 0, 0.48, 0));
-    const left = mesh(new THREE.TorusGeometry(0.17, 0.05, 10, 22), std(0xffc93c), -0.17, 1.08, 0);
-    left.rotation.z = 0.5;
-    const right = mesh(new THREE.TorusGeometry(0.17, 0.05, 10, 22), std(0xffc93c), 0.17, 1.08, 0);
-    right.rotation.z = -0.5;
-    g.add(left, right);
-    return g;
-  },
-
   star() {
     const s = new THREE.Shape();
     for (let i = 0; i < 10; i++) {
@@ -94,18 +48,6 @@ const build = {
     s.closePath();
     const g = new THREE.Group();
     g.add(mesh(new THREE.ExtrudeGeometry(s, EXTRUDE), std(0xf2b705, { metalness: 0.25 })));
-    return g;
-  },
-
-  heart() {
-    const s = new THREE.Shape();
-    s.moveTo(0, -0.5);
-    s.bezierCurveTo(-0.65, -0.05, -0.55, 0.45, -0.25, 0.45);
-    s.bezierCurveTo(-0.1, 0.45, 0, 0.32, 0, 0.22);
-    s.bezierCurveTo(0, 0.32, 0.1, 0.45, 0.25, 0.45);
-    s.bezierCurveTo(0.55, 0.45, 0.65, -0.05, 0, -0.5);
-    const g = new THREE.Group();
-    g.add(mesh(new THREE.ExtrudeGeometry(s, EXTRUDE), std(0xe5356f)));
     return g;
   },
 

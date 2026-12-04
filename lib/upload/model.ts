@@ -531,7 +531,7 @@ export async function renderThumbnail(glb: Uint8Array): Promise<Blob> {
     scene.add(sun);
     scene.add(gltf.scene);
     const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 10);
-    camera.position.set(1.05, 1.1, 1.95);
+    camera.position.set(1.16, 1.17, 2.15);
     camera.lookAt(0, 0.45, 0);
     renderer.render(scene, camera);
     return await new Promise<Blob>((resolve, reject) =>

@@ -30,7 +30,8 @@ sun.position.set(1, 2, 3);
 scene.add(sun);
 
 const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 10);
-camera.position.set(1.05, 1.1, 1.95);
+// Far enough back that the widest objects (the gift box) keep their corners in frame.
+camera.position.set(1.16, 1.17, 2.15);
 camera.lookAt(0, 0.45, 0);
 
 const gltf = await new GLTFLoader().loadAsync(`/public/library/${id}.glb`);

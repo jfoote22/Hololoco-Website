@@ -1,8 +1,10 @@
 // Imports the hand-made library objects into public/library/ from their source GLBs
 // (made with Tripo and Houdini; the sources are large and stay out of the repo).
-// Each one is simplified to a triangle budget, its textures are cut down to small
-// JPEGs, extensions the app and the map don't use are dropped, and it's scaled to
-// fit a 1 m box, centred and sitting on y = 0, like the rest of the library.
+// Each one is reduced to a triangle budget, and the detail the reduction drops is
+// carried into a normal map baked for the reduced mesh (transfer.mjs), so it shades
+// like the original. Its textures are cut down to small JPEGs, extensions the app and
+// the map don't use are dropped, and it's scaled to fit a 1 m box, centred and sitting
+// on y = 0, like the rest of the library.
 //
 // Run: node scripts/library/import-models.mjs <folder with the sources> [ids...]
 // Then: node scripts/library/render-thumbnails.mjs (needs Chrome) for the PNG thumbnails.
@@ -14,16 +16,20 @@ import { fileURLToPath } from "node:url";
 import { NodeIO, VertexLayout, getBounds } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import {
+  cloneDocument,
   dedup,
   mergeDocuments,
   prune,
   resample,
-  simplifyPrimitive,
+  tangents,
   textureCompress,
+  unweld,
   weld,
 } from "@gltf-transform/functions";
 import { MeshoptDecoder, MeshoptSimplifier } from "meshoptimizer";
+import { generateTangents } from "mikktspace";
 import sharp from "sharp";
+import { bakeNormalMap, simplifyKeepingSurface } from "./transfer.mjs";
 
 /**
  * Where each object's source is, inside the sources folder. An object made of parts
@@ -45,11 +51,25 @@ const SOURCES = {
 
 /**
  * Most triangles a library object keeps. They're small on the map and on a phone's
- * screen, and a bag or a Scan can show many at once.
+ * screen, and a bag or a Scan can show many at once; but round rims (a cup's lid, a
+ * bucket's edge) start to look dented below about 12,000.
  */
-const TRIANGLES = 8000;
+const TRIANGLES = 12000;
+/**
+ * How much the reduction weighs keeping each vertex's normal and UV against keeping the
+ * shape, and the most it may move the surface (relative to the model's size). The baked
+ * normal map carries the shading, so the shape comes first: heavier normal weights let
+ * nearby shells (a cup and its sleeve, popcorn and its bucket) poke through each other.
+ */
+const REDUCE = { normalWeight: 0.1, uvWeight: 0.25, error: 0.02 };
 /** Longest side of each texture, in pixels: the colour matters most up close. */
-const TEXTURE_SIDE = { baseColorTexture: 1024, normalTexture: 512, metallicRoughnessTexture: 512 };
+const TEXTURE_SIDE = { baseColorTexture: 1024, metallicRoughnessTexture: 512 };
+/**
+ * The baked normal map's side. It carries the detail the reduced mesh no longer has, so
+ * it's kept as large as the colour. Stored as a JPEG without colour subsampling: a normal
+ * map's direction lives in its red and green, which subsampling would blur.
+ */
+const NORMAL_MAP = { side: 1024, quality: 92 };
 /** Extensions the sources carry that nothing here uses. */
 const DROPPED_EXTENSIONS = ["KHR_materials_volume"];
 
@@ -134,6 +154,39 @@ function fitToMetre(doc) {
   scene.addChild(root);
 }
 
+/** MikkTSpace tangents, which need each triangle's corners apart while they're made. */
+const withTangents = [unweld(), tangents({ generateTangents, overwrite: true }), weld()];
+
+/**
+ * Bakes each normal map again for the reduced parts that use it, from the original
+ * parts (same order in both documents), and stores it as a small JPEG.
+ */
+async function bakeNormalMaps(doc, original) {
+  const parts = (d) => d.getRoot().listMeshes().flatMap((mesh) => mesh.listPrimitives());
+  const highs = parts(original);
+  const byMap = new Map();
+  parts(doc).forEach((low, i) => {
+    const material = low.getMaterial();
+    const map = material?.getNormalTexture();
+    if (!map || trianglesIn(low) === 0) return;
+    if (material.getNormalTextureInfo().getTexCoord() !== 0) throw new Error("A normal map reads a second UV set.");
+    if (!byMap.has(map)) byMap.set(map, { material, pairs: [] });
+    byMap.get(map).pairs.push({ high: highs[i], low });
+  });
+  for (const [map, { material, pairs }] of byMap) {
+    const { data, info } = await sharp(Buffer.from(map.getImage())).raw().toBuffer({ resolveWithObject: true });
+    const source = { data, width: info.width, height: info.height, channels: info.channels };
+    const side = NORMAL_MAP.side;
+    const { pixels, overlap } = bakeNormalMap(pairs, source, material.getNormalScale(), side);
+    if (overlap > 0.02) console.warn(`  ${(overlap * 100).toFixed(1)}% of "${material.getName()}"'s UVs overlap: its bake may mix parts.`);
+    const jpeg = await sharp(pixels, { raw: { width: side, height: side, channels: 3 } })
+      .jpeg({ quality: NORMAL_MAP.quality, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+    map.setImage(new Uint8Array(jpeg)).setMimeType("image/jpeg");
+    material.setNormalScale(1);
+  }
+}
+
 await mkdir(outDir, { recursive: true });
 for (const [id, source] of Object.entries(SOURCES)) {
   if (only.length && !only.includes(id)) continue;
@@ -143,11 +196,16 @@ for (const [id, source] of Object.entries(SOURCES)) {
 
   const before = triangles(doc);
   await doc.transform(weld());
+  // The original stays whole for baking: a copy with its meshes and parts in the same order.
+  const original = cloneDocument(doc);
+  await original.transform(...withTangents);
   // Every part keeps the same share of its triangles.
   const ratio = Math.min(1, TRIANGLES / before);
   for (const mesh of doc.getRoot().listMeshes())
     for (const prim of mesh.listPrimitives())
-      if (trianglesIn(prim) > 0) simplifyPrimitive(prim, { simplifier: MeshoptSimplifier, ratio, error: 0.02 });
+      if (trianglesIn(prim) > 0) simplifyKeepingSurface(prim, { ratio, ...REDUCE });
+  await doc.transform(...withTangents);
+  await bakeNormalMaps(doc, original);
 
   await doc.transform(
     resample(),

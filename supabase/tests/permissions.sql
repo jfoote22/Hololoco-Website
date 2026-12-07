@@ -3500,10 +3500,128 @@ select 'people can delete their own account, and everything of theirs goes with 
        and not exists (select 1 from public.friends where friend_id = 'c4c4c4c4-0000-4000-8000-000000000044')
        and not exists (select 1 from public.regulars where player_id = 'c4c4c4c4-0000-4000-8000-000000000044'), null;
 
+-- ===== Business setup ======================================================
+-- A games café that signs up, saves its answers, then finishes the setup once it has the
+-- Business plan; a first-timer who brings friends; and someone who's been before.
+insert into auth.users (id, aud, role, email) values
+  ('e1e1e1e1-0000-4000-8000-000000000051', 'authenticated', 'authenticated', 'setup@example.invalid'),
+  ('e2e2e2e2-0000-4000-8000-000000000052', 'authenticated', 'authenticated', 'setupfirst@example.invalid'),
+  ('e3e3e3e3-0000-4000-8000-000000000053', 'authenticated', 'authenticated', 'setupfriend@example.invalid'),
+  ('e4e4e4e4-0000-4000-8000-000000000054', 'authenticated', 'authenticated', 'setupbefore@example.invalid');
+update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
+where id in ('e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
+             'e4e4e4e4-0000-4000-8000-000000000054');
+insert into public.regulars (business_id, player_id, visits)
+values ('e1e1e1e1-0000-4000-8000-000000000051', 'e4e4e4e4-0000-4000-8000-000000000054', 1);
+select set_config('t.setup', '{"name": " Setup Games ", "adult": true, "type": "games", "priceLevel": "mid",
+  "address": "1 Test Street", "lat": 64.0, "lng": -20.0, "about": "", "timeZone": "America/Chicago",
+  "deal": {"title": "Free entry to your first game night", "terms": "First visit only. One per person.", "spread": 2},
+  "ladder": {"on": true, "steps": ["Free snack with any game", "15% off any purchase", "A free game rental"], "passOns": 2}}', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$ begin
+  perform public.save_business_draft('{"step": 2, "type": "games"}');
+  insert into perm_test.results (test, passed, detail)
+  values ('a business''s setup answers are kept while it''s in progress',
+          public.my_business() -> 'draft' ->> 'step' = '2' and not (public.my_business() ->> 'setupDone')::boolean, null);
+  perform perm_test.expect('finishing the setup needs a plan with offers',
+    format('select public.finish_business_setup(%L)', current_setting('t.setup')), 'plan_needed');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+update public.profiles set plan = 'business' where id = 'e1e1e1e1-0000-4000-8000-000000000051';
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('the setup needs the 18-or-older confirmation',
+    format('select public.finish_business_setup(%L)', jsonb_set(current_setting('t.setup')::jsonb, '{adult}', 'false')),
+    'adult_needed');
+  v_json := public.finish_business_setup(current_setting('t.setup')::jsonb);
+  perform set_config('t.sw', v_json -> 'drops' -> 0 ->> 'id', false);
+  perform set_config('t.sctr', v_json -> 'counter' ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('the setup puts the welcome deal on the map: at the door, and 2 more within a 10-minute walk',
+          jsonb_array_length(v_json -> 'drops') = 3
+          and (v_json -> 'drops' -> 0 ->> 'lat')::float8 = 64.0 and (v_json -> 'drops' -> 0 ->> 'lng')::float8 = -20.0
+          and (select bool_and(extensions.st_distance(d.geom::extensions.geography,
+                 extensions.st_setsrid(extensions.st_makepoint(-20.0, 64.0), 4326)::extensions.geography) between 200 and 850)
+               from public.drops d where d.owner_id = auth.uid() and d.id <> current_setting('t.sw')), v_json::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('welcome deals never lose value and can''t be traded',
+          (select count(*) = 3 and bool_and(o.welcome and o.decay_percent = 0 and not o.tradeable and o.category = 'fun')
+           from public.offers o join public.drops d on d.id = o.drop_id where d.owner_id = auth.uid()), null);
+  insert into perm_test.results (test, passed, detail)
+  values ('the setup saves the ladder (visit 1 is the welcome deal), the pass-ons and a counter card, and names the business',
+          (public.my_ladder() ->> 'active')::boolean and (public.my_ladder() ->> 'passOns')::int = 2
+          and public.my_ladder() -> 'steps' -> 0 ->> 'savings' = 'Free entry to your first game night'
+          and public.my_ladder() -> 'steps' -> 3 ->> 'savings' = 'A free game rental'
+          and current_setting('t.sctr') ~ '^[a-z2-9]{8}$'
+          and (select display_name = 'Setup Games' and kind = 'business' and adult_confirmed_at is not null
+               from public.profiles where id = auth.uid())
+          and (public.my_business() ->> 'setupDone')::boolean and public.my_business() -> 'draft' = 'null'::jsonb
+          and (public.my_business() ->> 'welcomeOffers')::int = 3, public.my_business()::text);
+  perform perm_test.expect('the setup runs once',
+    format('select public.finish_business_setup(%L)', current_setting('t.setup')), 'setup_done');
+  perform perm_test.expect('a welcome deal can''t be set to lose value',
+    format('update public.offers set value_cents = 1000, decay_percent = 20 where drop_id = %L', current_setting('t.sw')),
+    '%offers_welcome_keeps_value%');
+end $$;
+reset role;
+
+-- Someone who has been before finds the welcome deal: it's not for them.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e4e4e4e4-0000-4000-8000-000000000054","role":"authenticated"}', false);
+do $$
+declare v_item text;
+begin
+  v_item := public.capture(current_setting('t.sw'), 64.0, -20.0, 5) -> 'item' ->> 'id';
+  perform perm_test.expect('a welcome deal is for a first visit only',
+    format('select public.start_redemption(%L)', v_item), 'not_first_visit');
+end $$;
+reset role;
+
+-- A first-timer redeems it, gets two pass-ons, and gives one to a friend who throws it away.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e2e2e2e2-0000-4000-8000-000000000052","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.redeem_at_counter((public.capture(current_setting('t.sw'), 64.0, -20.0, 5) -> 'item' ->> 'id')::uuid,
+                                     current_setting('t.sctr'), 64.0, -20.0, 5);
+  perform set_config('t.sp1', v_json -> 'passOns' -> 0 ->> 'id', false);
+  perform set_config('t.sp2', v_json -> 'passOns' -> 1 ->> 'id', false);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+select private.befriend('e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053');
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e2e2e2e2-0000-4000-8000-000000000052","role":"authenticated"}', false);
+do $$ begin
+  perform public.send_note('e3e3e3e3-0000-4000-8000-000000000053', '', current_setting('t.sp1')::uuid);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+delete from public.inventory where id = current_setting('t.sp1')::uuid;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e2e2e2e2-0000-4000-8000-000000000052","role":"authenticated"}', false);
+do $$ begin
+  perform perm_test.expect('each friend gets one pass-on, ever, even after throwing theirs away',
+    format('select public.send_note(%L, %L, %L)', 'e3e3e3e3-0000-4000-8000-000000000053', '', current_setting('t.sp2')),
+    'already_has_pass_on');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 382, count(*)::text || ' of 382'
+select 'every test recorded a result', count(*) = 392, count(*)::text || ' of 392'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -3522,7 +3640,9 @@ delete from auth.users where id in (
   'f4f4f4f4-0000-4000-8000-000000000034', 'f5f5f5f5-0000-4000-8000-000000000035',
   'f6f6f6f6-0000-4000-8000-000000000036', 'c1c1c1c1-0000-4000-8000-000000000041',
   'c2c2c2c2-0000-4000-8000-000000000042', 'c3c3c3c3-0000-4000-8000-000000000043',
-  'c4c4c4c4-0000-4000-8000-000000000044');
+  'c4c4c4c4-0000-4000-8000-000000000044', 'e1e1e1e1-0000-4000-8000-000000000051',
+  'e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
+  'e4e4e4e4-0000-4000-8000-000000000054');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

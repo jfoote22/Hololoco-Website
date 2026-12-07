@@ -35,7 +35,21 @@ export async function confirmRedemption(code: string): Promise<Redeemed | { erro
   return data as Redeemed;
 }
 
-export type Redemption = { at: string; title: string; savings: string | null; player: string };
+export type Redemption = {
+  at: string;
+  title: string;
+  savings: string | null;
+  player: string;
+  /** How it was redeemed: the 6-digit code, or a scan of a counter card. */
+  method?: "code" | "scan";
+  counter?: string | null;
+  /** For a scan: the three digits the customer's phone shows too. */
+  check?: string | null;
+  /** Which visit to the business this was (1 = a new customer). */
+  visit?: number | null;
+  /** A friend's pass-on coupon: a new customer brought by a friend. */
+  passOn?: boolean;
+};
 
 export async function recentRedemptions(): Promise<Redemption[]> {
   const client = browserClient();

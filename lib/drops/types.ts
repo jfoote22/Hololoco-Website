@@ -74,7 +74,8 @@ export type Drop = {
  * How rare an offer is, set by the business: how it looks in the app, how often
  * people come across it, and which stage of a quest it can be in.
  */
-export type Rarity = "common" | "uncommon" | "rare";
+/** Offer classes. Epic and legendary are closed until the lawyer has looked at them (offer_classes()). */
+export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
 
 /** deal: a coupon or discount. giveaway: something free. gift_card: a gift card or certificate. */
 export type OfferKind = "deal" | "giveaway" | "gift_card";

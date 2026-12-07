@@ -1,7 +1,7 @@
 "use client";
 
 // Your plan: what the account can add, how much of it is used, and asking for a
-// bigger plan. There's no payment yet; Hololoco staff grant plans by hand.
+// bigger plan. Staff grant plans by hand; businesses pay through Billing below.
 
 import { useState } from "react";
 import { SignIn } from "@/components/auth/SignIn";
@@ -10,6 +10,7 @@ import { inputClass, labelClass, primaryButton, textButton } from "@/components/
 import { planNames, priceText, requestPlan, withdrawPlanRequest, type Plan, type PlanId } from "@/lib/plans";
 import { timeAgo } from "@/lib/review";
 import { useMyPlan } from "./useMyPlan";
+import { Billing } from "./Billing";
 
 function features(plan: Plan): string[] {
   return [
@@ -99,6 +100,8 @@ export function YourPlan() {
               {request.answer && request.status !== "open" && <span>{request.answer}</span>}
             </div>
           )}
+
+          <Billing onChange={() => setVersion((v) => v + 1)} />
 
           {error && (
             <p role="alert" className="text-sm text-rejected">

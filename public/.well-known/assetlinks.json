@@ -1,0 +1,13 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.hololoco.app",
+      "sha256_cert_fingerprints": [
+        "44:10:25:9D:F4:16:23:6D:AC:ED:01:CD:19:27:77:07:8E:D6:AE:15:11:04:66:A0:27:A3:26:EA:AA:03:B9:FA",
+        "1C:3D:B2:35:8A:B4:02:E1:F5:58:F8:73:30:85:5C:0C:1D:C4:6B:25:79:07:EF:EE:2F:35:91:1C:DE:9E:C8:B8"
+      ]
+    }
+  }
+]

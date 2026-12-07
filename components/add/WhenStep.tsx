@@ -25,7 +25,20 @@ const RARITIES: { rarity: Rarity; name: string; line: string }[] = [
     name: "Rare",
     line: "Something worth hunting for, like a free meal or merchandise. Hard to find, and saved for the end of a quest.",
   },
+  {
+    rarity: "epic",
+    name: "Epic",
+    line: "A big prize, like a gift card or a night out. Very hard to find.",
+  },
+  {
+    rarity: "legendary",
+    name: "Legendary",
+    line: "The best you give away. Almost never seen.",
+  },
 ];
+
+/** Epic and legendary prizes wait until the rules for big giveaways are settled. */
+const CLOSED: Rarity[] = ["epic", "legendary"];
 
 const DAYS: { day: Weekday; short: string; name: string }[] = [
   { day: 1, short: "M", name: "Monday" },
@@ -156,24 +169,29 @@ export function WhenStep({ draft, update }: Props) {
             <p className="mb-1 text-[13px] text-muted">
               Rarer offers are harder to find in the app and look more special.
             </p>
-            {RARITIES.map(({ rarity, name, line }) => (
-              <label key={rarity} className={choiceCard}>
-                <input
-                  type="radio"
-                  name="rarity"
-                  checked={draft.offer.rarity === rarity}
-                  onChange={() => update({ offer: { ...draft.offer, rarity } })}
-                  className="mt-1 accent-accent"
-                />
-                <span className="text-sm">
-                  <b className="flex items-center gap-2">
-                    <RarityGem rarity={rarity} />
-                    {name}
-                  </b>
-                  <span className="text-muted">{line}</span>
-                </span>
-              </label>
-            ))}
+            {RARITIES.map(({ rarity, name, line }) => {
+              const closed = CLOSED.includes(rarity);
+              return (
+                <label key={rarity} className={`${choiceCard} ${closed ? "cursor-not-allowed opacity-60" : ""}`}>
+                  <input
+                    type="radio"
+                    name="rarity"
+                    disabled={closed}
+                    checked={draft.offer.rarity === rarity}
+                    onChange={() => update({ offer: { ...draft.offer, rarity } })}
+                    className="mt-1 accent-accent"
+                  />
+                  <span className="text-sm">
+                    <b className="flex items-center gap-2">
+                      <RarityGem rarity={rarity} />
+                      {name}
+                      {closed && <span className="text-[12px] font-medium text-muted">Opens later</span>}
+                    </b>
+                    <span className="text-muted">{line}</span>
+                  </span>
+                </label>
+              );
+            })}
           </fieldset>
 
           <label className={choiceCard}>
@@ -298,10 +316,12 @@ function TimeZone({ value, onChange }: { value: string; onChange: (zone: string)
 
 /** The rarity mark: an outline, half-filled or filled gem in the tier's colour. */
 function RarityGem({ rarity }: { rarity: Rarity }) {
-  const colour = rarity === "rare" ? "text-rare" : rarity === "uncommon" ? "text-uncommon" : "text-common";
+  const colour =
+    rarity === "legendary" ? "text-legendary" : rarity === "epic" ? "text-epic"
+    : rarity === "rare" ? "text-rare" : rarity === "uncommon" ? "text-uncommon" : "text-common";
   return (
     <svg viewBox="0 0 12 12" className={`size-3.5 ${colour}`} aria-hidden="true">
-      <path d="M6 .9 11.1 6 6 11.1.9 6Z" fill={rarity === "rare" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M6 .9 11.1 6 6 11.1.9 6Z" fill={rarity === "rare" || rarity === "epic" || rarity === "legendary" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
       {rarity === "uncommon" && <path d="M.9 6h10.2L6 11.1Z" fill="currentColor" />}
     </svg>
   );

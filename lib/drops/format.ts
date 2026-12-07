@@ -31,6 +31,8 @@ export const rarityLabel: Record<Rarity, string> = {
   common: "Common",
   uncommon: "Uncommon",
   rare: "Rare",
+  epic: "Epic",
+  legendary: "Legendary",
 };
 
 /** "50 in all, one per person" */

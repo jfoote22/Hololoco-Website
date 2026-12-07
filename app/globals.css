@@ -27,6 +27,8 @@
   --color-rare: #f2b13a;
   --color-rare-wash: #fdf0d5;
   --color-rare-ink: #8c5800;
+  --color-epic: #8a4fd8;
+  --color-legendary: #e4572e;
 
   --font-sans: var(--font-dm-sans), "Segoe UI", system-ui, sans-serif;
   --font-display: var(--font-outfit), "Segoe UI", system-ui, sans-serif;
@@ -69,6 +71,8 @@
   --color-rare: #f7a8f0;
   --color-rare-wash: #3d1d42;
   --color-rare-ink: #f7a8f0;
+  --color-epic: #c4a3ff;
+  --color-legendary: #ff9a76;
 
   --font-sans: var(--font-jakarta), "Segoe UI", system-ui, sans-serif;
   --font-display: var(--font-jakarta), "Segoe UI", system-ui, sans-serif;

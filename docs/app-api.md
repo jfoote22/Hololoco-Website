@@ -187,7 +187,44 @@ are run from the website), `drop_in_use` (a stop in a live quest or event, or on
    `status` turns `redeemed`.
 
 Errors: `item_not_found`, `item_not_available`, `not_an_offer`, `offer_gone`
-(the business's account is gone).
+(the business's account is gone), and the ladder's limits below.
+
+### Scanning the counter card: `redeem_at_counter(item_id, counter_code, lat, lng, accuracy_m = 10, mock = false)`
+
+A business prints counter cards on hololoco.com/business: a QR code holding
+`https://www.hololoco.com/c/<8-character code>`. An offer's item has `counters`
+(each `{ lat, lng, name }`) when its business has any: turn the Scan button on
+within about 150 m of one. Scanning sends the code (or the whole link) with the
+player's location; the server checks the card is that business's, the player is
+within 150 m (plus up to 50 m of accuracy), and no mock location. It redeems at
+once and returns `{ title, savings, terms, business, counter, check, at, visit,
+next, passOns, referredBy }`: show it full screen for staff, with `check` (three
+digits their /business screen shows too) and a ticking clock. Errors:
+`counter_unknown`, `wrong_counter`, `too_far_from_counter`, `mock_location`,
+`location_unclear`, plus the ones below.
+
+### The first-timer ladder and pass-ons
+
+Every redemption is a visit (`visit` in the answers: 1 is a new customer). A
+business with a ladder on gives visit N+1's coupon when visit N (1 to 3) is
+redeemed (`next`, an item with `ladder: { step, of: 4, business }` and
+`validUntil`), and on visit 1 also pass-on coupons (`passOns`). An item's
+`passOn` is `give` (you earned it: give it to a friend with `send_note`, it
+can't be redeemed or dropped) or `use` (a friend gave it to you). Limits:
+`too_soon` (one coupon a visit: `wait_hours`, 20, between redemptions there),
+`coupon_expired`, `pass_on_for_friend`, `not_first_visit`, `limit_redemptions`
+(20 a day); giving: `already_a_customer`, `already_has_pass_on`, `not_tradeable`.
+
+### Other new functions
+
+- `deals_near(lat, lng, since)`: up to 10 offers within 2 km, new or changed
+  since `since` (3 days by default). Anyone may call it; the app's closed-app
+  alerts send a spot rounded to about a kilometre.
+- `count_counter_visit(code, kind, visitor)`: `install` from the Play install
+  referrer (`counter=<code>`), once per phone.
+- `accept_privacy(version)`, `delete_my_account()`.
+- `offer_classes()`: the five classes and which are open (epic and legendary
+  closed for now).
 
 ## Trading
 

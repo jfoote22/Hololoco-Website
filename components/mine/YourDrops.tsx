@@ -375,6 +375,11 @@ export function YourDrops() {
         <Link href="/plan" className={textButton}>
           {plan && !plan.staff ? `Your plan: ${planNames[plan.plan]}` : "Plans"}
         </Link>
+        {(mine?.drops?.some((d) => d.type === "offer") || (plan && allowed(plan).offers)) && (
+          <Link href="/business" className={textButton}>
+            Your business
+          </Link>
+        )}
         {(mine?.drops?.some((d) => d.type === "offer") || (plan && allowed(plan).offers && !plan.staff)) && (
           <Link href="/redeem" className={textButton}>
             Redeem a code
@@ -390,6 +395,12 @@ export function YourDrops() {
         </Link>
         <Link href="/trails" className={textButton}>
           Hunts and tours
+        </Link>
+        <Link href="/account" className={textButton}>
+          Account
+        </Link>
+        <Link href="/legal" className={textButton}>
+          Privacy
         </Link>
       </nav>
       {saved && (

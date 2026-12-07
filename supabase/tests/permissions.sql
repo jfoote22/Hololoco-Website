@@ -3193,10 +3193,317 @@ select 'your own copy uses none of the stock and can''t be traded',
 from public.offers o join public.inventory i on i.drop_id = o.drop_id
 where o.drop_id = current_setting('t.pq3') and i.captured_by = 'f5f5f5f5-0000-4000-8000-000000000035';
 
+-- ===== Counters, ladders and pass-ons ======================================
+-- A café on the Business plan with a counter card and a four-step ladder; a first-timer
+-- who brings a friend; and someone who's been before.
+insert into auth.users (id, aud, role, email) values
+  ('c1c1c1c1-0000-4000-8000-000000000041', 'authenticated', 'authenticated', 'cafe@example.invalid'),
+  ('c2c2c2c2-0000-4000-8000-000000000042', 'authenticated', 'authenticated', 'first@example.invalid'),
+  ('c3c3c3c3-0000-4000-8000-000000000043', 'authenticated', 'authenticated', 'friend@example.invalid'),
+  ('c4c4c4c4-0000-4000-8000-000000000044', 'authenticated', 'authenticated', 'before@example.invalid');
+update public.profiles set display_name = 'Ladder Cafe', adult_confirmed_at = now(), plan = 'business'
+where id = 'c1c1c1c1-0000-4000-8000-000000000041';
+update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
+where id in ('c2c2c2c2-0000-4000-8000-000000000042', 'c3c3c3c3-0000-4000-8000-000000000043',
+             'c4c4c4c4-0000-4000-8000-000000000044');
+update public.profiles set handle = 'ladder_one' where id = 'c2c2c2c2-0000-4000-8000-000000000042';
+update public.profiles set handle = 'ladder_two' where id = 'c3c3c3c3-0000-4000-8000-000000000043';
+update public.profiles set handle = 'ladder_three' where id = 'c4c4c4c4-0000-4000-8000-000000000044';
+select set_config('t.lo', perm_test.place('c1c1c1c1-0000-4000-8000-000000000041', 'offer', 63.0, 10), false);
+-- Someone else's counter, for scanning the wrong card.
+insert into public.counters (id, business_id, name, lat, lng)
+values ('wrongctr', 'f1f1f1f1-0000-4000-8000-000000000031', 'Elsewhere', 63.0, -30.0);
+
+do $$ begin
+  perform perm_test.expect('nobody can make an epic or legendary offer yet',
+    $q$select perm_test.offer('c1c1c1c1-0000-4000-8000-000000000041', 63.1, 'epic')$q$, 'class_not_open');
+end $$;
+
+set role anon;
+do $$
+declare v_json jsonb := public.offer_classes();
+begin
+  insert into perm_test.results (test, passed, detail)
+  values ('there are five offer classes; epic and legendary are closed',
+          jsonb_array_length(v_json) = 5 and v_json -> 3 ->> 'id' = 'epic' and not (v_json -> 3 ->> 'open')::boolean
+          and not (v_json -> 4 ->> 'open')::boolean and (v_json -> 2 ->> 'open')::boolean, v_json::text);
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c2c2c2c2-0000-4000-8000-000000000042","role":"authenticated"}', false);
+do $$ begin
+  perform perm_test.expect('counter cards need a plan with offers',
+    $q$select public.save_counter(null, 'Front', 63.0, -30.0)$q$, 'plan_needed');
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c1c1c1c1-0000-4000-8000-000000000041","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.save_counter(null, '  Front counter ', 63.0, -30.0);
+  perform set_config('t.ctr', v_json ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('a business makes a counter card with a short code',
+          v_json ->> 'id' ~ '^[a-z2-9]{8}$' and v_json ->> 'name' = 'Front counter'
+          and (select count(*) from public.my_counters()) = 1, v_json::text);
+  perform perm_test.expect('a counter card needs a name', $q$select public.save_counter(null, ' ', 63.0, -30.0)$q$, 'bad_name');
+  perform perm_test.expect('a ladder has four steps',
+    $q$select public.save_ladder('{"active": true, "steps": [{"step": 1, "title": "a", "savings": "b"}]}')$q$, 'ladder_needs_four');
+  v_json := public.save_ladder('{"active": true, "validDays": 30, "waitHours": 20, "passOns": 1, "steps": [
+    {"step": 1, "title": "First visit", "savings": "Free cookie"},
+    {"step": 2, "title": "Second visit", "savings": "Free coffee"},
+    {"step": 3, "title": "Third visit", "savings": "Half-price lunch"},
+    {"step": 4, "title": "Fourth visit", "savings": "Free lunch"}]}');
+  insert into perm_test.results (test, passed, detail)
+  values ('a business saves its four-step ladder',
+          (v_json ->> 'active')::boolean and jsonb_array_length(v_json -> 'steps') = 4
+          and v_json -> 'steps' -> 1 ->> 'savings' = 'Free coffee', v_json::text);
+end $$;
+reset role;
+
+set role anon;
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.counter_page('https://www.hololoco.com/c/' || upper(current_setting('t.ctr')) || '?from=card');
+  insert into perm_test.results (test, passed, detail)
+  values ('anyone who scans a counter card sees the business and its first-visit deal',
+          v_json ->> 'business' = 'Ladder Cafe' and v_json -> 'firstVisit' ->> 'savings' = 'Free cookie'
+          and jsonb_array_length(v_json -> 'offers') = 1, v_json::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('scans count once a visitor a day, installs once a phone',
+          public.count_counter_visit(current_setting('t.ctr'), 'scan', 'visitor-0001')
+          and not public.count_counter_visit(current_setting('t.ctr'), 'scan', 'visitor-0001')
+          and public.count_counter_visit(current_setting('t.ctr'), 'install', 'visitor-0001')
+          and not public.count_counter_visit(current_setting('t.ctr'), 'install', 'visitor-0001'), null);
+  perform perm_test.expect('visits are scans or installs',
+    format('select public.count_counter_visit(%L, %L, %L)', current_setting('t.ctr'), 'like', 'visitor-0001'), 'bad_visit');
+end $$;
+reset role;
+
+-- The first-timer finds the offer on the map and redeems it at the counter.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c2c2c2c2-0000-4000-8000-000000000042","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_item text;
+begin
+  v_item := public.capture(current_setting('t.lo'), 63.0, -30.0, 5) -> 'item' ->> 'id';
+  perform set_config('t.l1', v_item, false);
+  insert into perm_test.results (test, passed, detail)
+  values ('a coupon knows where its business''s counters are',
+          (select jsonb_array_length(j -> 'counters') from public.my_inventory() j where j ->> 'id' = v_item) = 1, null);
+  perform perm_test.expect('an unknown counter code doesn''t redeem',
+    format('select public.redeem_at_counter(%L, %L, 63.0, -30.0, 5)', v_item, 'zzzzzzzz'), 'counter_unknown');
+  perform perm_test.expect('another business''s counter doesn''t redeem it',
+    format('select public.redeem_at_counter(%L, %L, 63.0, -30.0, 5)', v_item, 'wrongctr'), 'wrong_counter');
+  perform perm_test.expect('scanning needs you at the counter',
+    format('select public.redeem_at_counter(%L, %L, 63.01, -30.0, 5)', v_item, current_setting('t.ctr')), 'too_far_from_counter');
+  perform perm_test.expect('scanning refuses a mock location',
+    format('select public.redeem_at_counter(%L, %L, 63.0, -30.0, 5, true)', v_item, current_setting('t.ctr')), 'mock_location');
+  v_json := public.redeem_at_counter(v_item::uuid, current_setting('t.ctr'), 63.0003, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('scanning the counter redeems it: visit 1, the ladder''s second coupon and a pass-on',
+          (v_json ->> 'visit')::int = 1 and v_json -> 'next' -> 'ladder' ->> 'step' = '2'
+          and v_json -> 'next' -> 'drop' -> 'offer' ->> 'savings' = 'Free coffee'
+          and jsonb_array_length(v_json -> 'passOns') = 1 and v_json -> 'passOns' -> 0 ->> 'passOn' = 'give'
+          and v_json ->> 'check' ~ '^[0-9]{3}$' and v_json ->> 'counter' = 'Front counter', v_json::text);
+  perform set_config('t.l2', v_json -> 'next' ->> 'id', false);
+  perform set_config('t.lp', v_json -> 'passOns' -> 0 ->> 'id', false);
+  perform perm_test.expect('one coupon a visit: the next waits till another day',
+    format('select public.start_redemption(%L)', current_setting('t.l2')), 'too_soon');
+  perform perm_test.expect('a pass-on is for a friend, not the one who earned it',
+    format('select public.start_redemption(%L)', current_setting('t.lp')), 'pass_on_for_friend');
+  perform perm_test.expect('pass-ons go to friends only',
+    format('select public.send_note(%L, %L, %L)', 'c3c3c3c3-0000-4000-8000-000000000043', '', current_setting('t.lp')), 'not_friends');
+  perform perm_test.expect('a pass-on can''t be left on the map',
+    format('select public.drop_item(%L, 63.0, -30.0)', current_setting('t.lp')), 'not_tradeable');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+select private.befriend('c2c2c2c2-0000-4000-8000-000000000042', 'c3c3c3c3-0000-4000-8000-000000000043');
+select private.befriend('c2c2c2c2-0000-4000-8000-000000000042', 'c4c4c4c4-0000-4000-8000-000000000044');
+select private.befriend('c3c3c3c3-0000-4000-8000-000000000043', 'c4c4c4c4-0000-4000-8000-000000000044');
+insert into public.regulars (business_id, player_id, visits)
+values ('c1c1c1c1-0000-4000-8000-000000000041', 'c4c4c4c4-0000-4000-8000-000000000044', 1);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c2c2c2c2-0000-4000-8000-000000000042","role":"authenticated"}', false);
+do $$ begin
+  perform perm_test.expect('a pass-on is only for someone who''s never been',
+    format('select public.send_note(%L, %L, %L)', 'c4c4c4c4-0000-4000-8000-000000000044', '', current_setting('t.lp')), 'already_a_customer');
+  perform public.send_note('c3c3c3c3-0000-4000-8000-000000000043', 'Try this place', current_setting('t.lp')::uuid);
+end $$;
+reset role;
+
+insert into perm_test.results (test, passed, detail)
+select 'giving a pass-on records who brought whom', count(*) = 1, count(*)::text
+from public.referrals f
+where f.business_id = 'c1c1c1c1-0000-4000-8000-000000000041' and f.from_id = 'c2c2c2c2-0000-4000-8000-000000000042'
+  and f.to_id = 'c3c3c3c3-0000-4000-8000-000000000043' and f.redeemed_at is null;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-000000000043","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('a pass-on passes on only once',
+    format('select public.send_note(%L, %L, %L)', 'c4c4c4c4-0000-4000-8000-000000000044', '', current_setting('t.lp')), 'not_tradeable');
+  v_json := public.redeem_at_counter(current_setting('t.lp')::uuid, current_setting('t.ctr'), 63.0, -30.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('the friend redeems the pass-on: their first visit, and the chain goes on',
+          (v_json ->> 'visit')::int = 1 and v_json ->> 'referredBy' = 'ladder_one'
+          and v_json -> 'next' -> 'ladder' ->> 'step' = '2' and jsonb_array_length(v_json -> 'passOns') = 1, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- A day later, the first-timer comes back and shows the 6-digit code instead.
+update public.regulars set last_at = now() - interval '21 hours'
+where business_id = 'c1c1c1c1-0000-4000-8000-000000000041' and player_id = 'c2c2c2c2-0000-4000-8000-000000000042';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c2c2c2c2-0000-4000-8000-000000000042","role":"authenticated"}', false);
+do $$ begin
+  perform set_config('t.lcode', public.start_redemption(current_setting('t.l2')::uuid) ->> 'code', false);
+end $$;
+reset role;
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c1c1c1c1-0000-4000-8000-000000000041","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.confirm_redemption(current_setting('t.lcode'));
+  insert into perm_test.results (test, passed, detail)
+  values ('the code still works as a backup, and counts the visit', (v_json ->> 'visit')::int = 2, v_json::text);
+  v_json := public.business_week();
+  insert into perm_test.results (test, passed, detail)
+  values ('the weekly count: new customers, return visits, friends brought, scans and the chain',
+          (v_json ->> 'newCustomers')::int = 2 and (v_json ->> 'visit2')::int = 1 and (v_json ->> 'referred')::int = 1
+          and (v_json ->> 'passOnsGiven')::int = 1 and (v_json ->> 'passOnsRedeemed')::int = 1
+          and (v_json ->> 'scanned')::int = 2 and (v_json ->> 'scans')::int = 1
+          and v_json -> 'chains' = '[["ladder_one", "ladder_two"]]'::jsonb
+          and jsonb_array_length(v_json -> 'history') = 8, v_json::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('staff see scans with a check number to match',
+          exists (select 1 from public.recent_redemptions() j
+                  where j ->> 'method' = 'scan' and j ->> 'check' ~ '^[0-9]{3}$' and (j ->> 'passOn')::boolean), null);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'a return visit and a friend''s first visit are logged for billing',
+       count(*) filter (where kind = 'return') = 1 and count(*) filter (where kind = 'referred_first') = 1,
+       string_agg(kind, ', ')
+from public.billing_events where business_id = 'c1c1c1c1-0000-4000-8000-000000000041';
+
+insert into perm_test.results (test, passed, detail)
+select 'the second visit gives the third coupon', count(*) = 1, count(*)::text
+from public.inventory i
+where i.owner_id = 'c2c2c2c2-0000-4000-8000-000000000042' and i.source = 'ladder' and i.status = 'held'
+  and i.snapshot -> 'ladder' ->> 'step' = '3';
+
+-- Coupons run out.
+update public.inventory i set snapshot = jsonb_set(i.snapshot, '{validUntil}', to_jsonb(now() - interval '1 day'))
+where i.owner_id = 'c2c2c2c2-0000-4000-8000-000000000042' and i.source = 'ladder' and i.status = 'held';
+update public.regulars set last_at = now() - interval '2 days'
+where business_id = 'c1c1c1c1-0000-4000-8000-000000000041' and player_id = 'c2c2c2c2-0000-4000-8000-000000000042';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c2c2c2c2-0000-4000-8000-000000000042","role":"authenticated"}', false);
+do $$ begin
+  perform perm_test.expect('a ladder coupon runs out',
+    format('select public.start_redemption(%L)',
+           (select j ->> 'id' from public.my_inventory() j where j -> 'ladder' ->> 'step' = '3' and j ->> 'status' = 'held')),
+    'coupon_expired');
+end $$;
+reset role;
+
+-- A retired card stops working.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c1c1c1c1-0000-4000-8000-000000000041","role":"authenticated"}', false);
+do $$ begin
+  perform public.retire_counter(current_setting('t.ctr'));
+  insert into perm_test.results (test, passed, detail)
+  values ('a retired counter card stops working', public.counter_page(current_setting('t.ctr')) is null
+          and (select count(*) from public.my_counters()) = 0, null);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- ===== Privacy, deleting an account, nearby deals and billing ==============
+set role anon;
+do $$
+declare v_count integer;
+begin
+  select count(*) into v_count from public.deals_near(63.0, -30.0) j where j ->> 'id' = current_setting('t.lo');
+  insert into perm_test.results (test, passed, detail)
+  values ('anyone can ask for new deals near a rough spot', v_count = 1, v_count::text);
+  perform perm_test.expect('nearby deals need a real place', 'select public.deals_near(95, 0)', 'bad_location');
+  perform perm_test.expect('visitors can''t see billing', 'select public.my_billing()', 'permission denied%');
+end $$;
+reset role;
+
+-- Founding spots open on a date; for the test, open them now and put the date back after.
+select set_config('t.opens', (select value from private.settings where name = 'founding_opens'), false);
+update private.settings set value = (now() - interval '1 day')::text where name = 'founding_opens';
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c2c2c2c2-0000-4000-8000-000000000042","role":"authenticated"}', false);
+do $$
+declare v_before jsonb; v_after jsonb;
+begin
+  perform public.accept_privacy(1);
+  insert into perm_test.results (test, passed, detail)
+  values ('people agree to the privacy notice, and it''s remembered',
+          (select privacy_version from public.profiles where id = auth.uid()) = 1, null);
+  v_before := public.my_billing();
+  v_after := public.claim_founding_spot();
+  insert into perm_test.results (test, passed, detail)
+  values ('a business takes a founding spot: free until the spots end, one fewer left',
+          not (v_before ->> 'open')::boolean and (v_after ->> 'founding')::boolean
+          and (v_after ->> 'foundingSpotsLeft')::int = (v_before ->> 'foundingSpotsLeft')::int - 1
+          and (v_after ->> 'freeUntil')::timestamptz = (v_after ->> 'foundingUntil')::timestamptz
+          and (select plan from public.profiles where id = auth.uid()) = 'business', v_after::text);
+  perform perm_test.expect('the weekly emails are only for the database''s own job',
+    'select public.weekly_reports()', 'permission denied%');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+update private.settings set value = current_setting('t.opens') where name = 'founding_opens';
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c1c1c1c1-0000-4000-8000-000000000041","role":"authenticated"}', false);
+do $$
+declare v_json jsonb := public.my_billing();
+begin
+  insert into perm_test.results (test, passed, detail)
+  values ('a business sees its billing: closed for now, and the return visits counted',
+          not (v_json ->> 'open')::boolean and (v_json ->> 'returns')::int = 1
+          and (v_json ->> 'monthlyCents')::int = 2000 and (v_json ->> 'returnCents')::int = 200, v_json::text);
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"c4c4c4c4-0000-4000-8000-000000000044","role":"authenticated"}', false);
+do $$ begin
+  perform public.delete_my_account();
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+insert into perm_test.results (test, passed, detail)
+select 'people can delete their own account, and everything of theirs goes with it',
+       not exists (select 1 from auth.users where id = 'c4c4c4c4-0000-4000-8000-000000000044')
+       and not exists (select 1 from public.profiles where id = 'c4c4c4c4-0000-4000-8000-000000000044')
+       and not exists (select 1 from public.friends where friend_id = 'c4c4c4c4-0000-4000-8000-000000000044')
+       and not exists (select 1 from public.regulars where player_id = 'c4c4c4c4-0000-4000-8000-000000000044'), null;
+
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 343, count(*)::text || ' of 343'
+select 'every test recorded a result', count(*) = 382, count(*)::text || ' of 382'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -3213,7 +3520,9 @@ delete from auth.users where id in (
   'b2b2b2b2-0000-4000-8000-000000000022', 'f1f1f1f1-0000-4000-8000-000000000031',
   'f2f2f2f2-0000-4000-8000-000000000032', 'f3f3f3f3-0000-4000-8000-000000000033',
   'f4f4f4f4-0000-4000-8000-000000000034', 'f5f5f5f5-0000-4000-8000-000000000035',
-  'f6f6f6f6-0000-4000-8000-000000000036');
+  'f6f6f6f6-0000-4000-8000-000000000036', 'c1c1c1c1-0000-4000-8000-000000000041',
+  'c2c2c2c2-0000-4000-8000-000000000042', 'c3c3c3c3-0000-4000-8000-000000000043',
+  'c4c4c4c4-0000-4000-8000-000000000044');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

@@ -28,6 +28,8 @@ export function errorText(error: DbError): string {
     return `This spot already has ${limits.crowdingMaxDrops} drops within ${limits.crowdingRadiusMetres} m. Try somewhere a little further away.`;
   if (message.includes("schedule_empty")) return "Add at least one set of hours, or choose Always.";
   if (message.includes("offer_incomplete")) return "Say what people get with the offer.";
+  if (message.includes("offers_welcome_keeps_value"))
+    return "This is your welcome deal, and a welcome deal always keeps its full value. Turn off losing value to save it.";
   if (message.includes("account_suspended"))
     return "Your account is suspended, so you can't add or change drops.";
   if (message.includes("ends_after_start") || message.includes("once_ends_after_start"))

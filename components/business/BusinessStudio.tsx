@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import { SignIn } from "@/components/auth/SignIn";
 import { useSession } from "@/components/auth/session";
 import { useMyPlan } from "@/components/plan/useMyPlan";
-import { choiceCard, secondaryButton } from "@/components/ui";
+import { choiceCard, primaryButton, secondaryButton } from "@/components/ui";
 import { myLadder, setWeeklyEmail, weeklyEmailOn, type Ladder } from "@/lib/business";
 import { allowed } from "@/lib/plans";
 import { getProfile } from "@/lib/drops/mine";
@@ -68,10 +68,21 @@ export function BusinessStudio() {
       <div className="flex flex-col gap-1">
         <h1 className="text-[22px] font-bold">Your business</h1>
         <p className="text-sm text-muted">
-          Turn first-timers into regulars: a counter card to redeem at, four coupons that bring people back, and a
-          count of who came back each week.
+          Turn first-timers into regulars: your deals on the map, a counter card to redeem at, a ladder of rewards that
+          brings people back, and a count of who came back each week.
         </p>
       </div>
+
+      {userId && plan && allowed(plan).offers && (
+        <div className="flex flex-wrap gap-2">
+          <Link href="/add" className={primaryButton}>
+            <span aria-hidden="true">+</span> Create a new offer
+          </Link>
+          <Link href="/" className={secondaryButton}>
+            Your drops
+          </Link>
+        </div>
+      )}
 
       {session.status === "loading" && <p className="text-sm text-muted">Loading…</p>}
       {session.status === "signed-out" && <SignIn next="/business" lead="Sign in to see your business." />}
@@ -109,8 +120,8 @@ export function BusinessStudio() {
             <div className="flex flex-col gap-1">
               <h2 id="ladder-heading" className="text-base font-semibold">First-timer ladder</h2>
               <p className="text-sm text-muted">
-                Four coupons, one for each of someone&apos;s first four visits. Each one turns into the next when it&apos;s
-                redeemed. A first visit also gives a pass-on coupon for a friend who&apos;s never been, and you see who
+                Your welcome deal, then a reward for each visit after it: each one turns into the next when it&apos;s
+                redeemed. A first visit also gives pass-on coupons for friends who&apos;ve never been, and you see who
                 brought whom.
               </p>
             </div>

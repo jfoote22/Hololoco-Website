@@ -14,16 +14,17 @@ import { SearchBox } from "@/components/SearchBox";
 import { choiceCard, inputClass, labelClass, primaryButton, secondaryButton, textButton } from "@/components/ui";
 import { categories, offerKinds } from "@/lib/drops/categories";
 import { limits } from "@/lib/drops/limits";
-import { listMyDrops } from "@/lib/drops/mine";
+import { listMyDrops, saveDrop } from "@/lib/drops/mine";
 import { allowed, getMyPlan, type Allowed } from "@/lib/plans";
 import { library, libraryObject } from "@/lib/library/objects";
 import { forgetUpload } from "@/lib/upload/store";
-import type { DropType } from "@/lib/drops/types";
+import type { DropType, MyDrop } from "@/lib/drops/types";
 import { CollectibleFields } from "./CollectibleFields";
 import {
   clearDraft,
   COLLECTIBLE_DEFAULTS,
   draftFromDrop,
+  draftToInput,
   loadDraft,
   newDraft,
   PLACEMENT_DEFAULTS,
@@ -91,6 +92,10 @@ function AddFlow({ editId, collectionId, trailId }: { editId: string | null; col
   const [editReady, setEditReady] = useState(() => !editId || Boolean(draft.placement));
   const [editMissing, setEditMissing] = useState(false);
   const [tried, setTried] = useState(false);
+  // Editing: the drop as it's saved now, so its spot can be moved and saved on its own.
+  const [original, setOriginal] = useState<MyDrop | null>(null);
+  const [savingSpot, setSavingSpot] = useState(false);
+  const [spotNote, setSpotNote] = useState<string | null>(null);
 
   const update = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   const preview = useUploadPreview(draft.upload);
@@ -165,13 +170,53 @@ function AddFlow({ editId, collectionId, trailId }: { editId: string | null; col
     return engine.onDraftMove((at) => setDraft((d) => (d.placement ? { ...d, placement: { ...d.placement, ...at } } : d)));
   }, [engine]);
 
-  // On the Where step, a tap on the map puts the drop there.
+  // The saved drop, when editing: for moving it on its own, and to show it on the map.
   useEffect(() => {
-    if (!engine || draft.step !== 2) return;
+    if (!editId || !userId) return;
+    let cancelled = false;
+    listMyDrops()
+      .then((drops) => !cancelled && setOriginal(drops.find((d) => d.id === editId) ?? null))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [editId, userId]);
+  // Only when the drop first loads; moving it afterwards shouldn't pull the map back.
+  const flownTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (!engine || !original || flownTo.current === original.id) return;
+    flownTo.current = original.id;
+    engine.flyTo({ center: { lat: original.placement.lat, lng: original.placement.lng }, zoom: Math.max(engine.getZoom(), 17) });
+  }, [engine, original]);
+
+  // On the Where step, a tap on the map puts the drop there; when editing, on every step.
+  useEffect(() => {
+    if (!engine || (draft.step !== 2 && !draft.editing)) return;
     return engine.onMapTap((at) =>
       setDraft((d) => ({ ...d, placement: { ...PLACEMENT_DEFAULTS, ...d.placement, ...at } })),
     );
-  }, [engine, draft.step]);
+  }, [engine, draft.step, draft.editing]);
+
+  const moved =
+    !!original &&
+    !!draft.placement &&
+    (Math.abs(draft.placement.lat - original.placement.lat) > 1e-7 || Math.abs(draft.placement.lng - original.placement.lng) > 1e-7);
+
+  /** Saves only the new spot, leaving everything else about the drop as it's saved. */
+  async function saveSpot() {
+    if (!original || !draft.placement) return;
+    const at = { lat: draft.placement.lat, lng: draft.placement.lng };
+    const input = draftToInput({ ...draftFromDrop(original), placement: { ...original.placement, ...at } });
+    if (!input) return;
+    setSavingSpot(true);
+    setSpotNote(null);
+    const result = await saveDrop(input);
+    setSavingSpot(false);
+    if ("error" in result) return setSpotNote(result.error);
+    setOriginal({ ...original, placement: { ...original.placement, ...at } });
+    setSpotNote(result.review === "approved" ? "Saved. It's at its new spot." : "Saved. It goes back on the map once it's checked.");
+    reload();
+  }
 
   function goTo(step: Step) {
     setTried(false);
@@ -232,7 +277,8 @@ function AddFlow({ editId, collectionId, trailId }: { editId: string | null; col
 
   return (
     <>
-      <SheetHeight size={draft.step === 2 ? "half" : "full"} />
+      {/* Editing keeps the map in view on a phone, so the drop can be moved straight away. */}
+      <SheetHeight size={draft.step === 2 || (draft.editing && draft.step === 1) ? "half" : "full"} />
 
       <div className="flex flex-col gap-1">
         <h1 ref={heading} tabIndex={-1} className="text-[22px] font-bold outline-none">
@@ -253,6 +299,23 @@ function AddFlow({ editId, collectionId, trailId }: { editId: string | null; col
           ))}
         </ol>
       </div>
+
+      {draft.editing && original && draft.step !== 2 && (
+        <div className="flex flex-col gap-2 rounded-lg bg-accent-wash px-3 py-2.5 text-sm">
+          <b className="font-semibold">Move it</b>
+          <span>
+            {moved
+              ? "New spot picked. Save it now, or keep editing and save everything at the end."
+              : "Drag its pin on the map, or tap the map where it should go."}
+          </span>
+          {moved && (
+            <button type="button" onClick={() => void saveSpot()} disabled={savingSpot} className={`${secondaryButton} self-start`}>
+              {savingSpot ? "Saving…" : "Save the new spot"}
+            </button>
+          )}
+          {spotNote && <span role="status">{spotNote}</span>}
+        </div>
+      )}
 
       {draft.step === 1 && <WhatStep draft={draft} update={update} preview={preview} can={can} />}
       {draft.step === 2 && (

@@ -5,7 +5,7 @@
 // ladder, the counter card), or nothing.
 
 import { browserClient } from "@/lib/supabase/browser";
-import { businessErrorText } from "@/lib/business";
+import { businessErrorText, MAX_LEVELS } from "@/lib/business";
 
 export type BusinessTypeId = "coffee" | "restaurant" | "bar" | "shop" | "games" | "fitness" | "beauty" | "other";
 export type PriceLevel = "low" | "mid" | "high";
@@ -133,15 +133,25 @@ export type SetupDraft = {
   spread: boolean;
   spreadCount: number;
   ladderOn: boolean;
-  /** Which idea each of visits 2, 3 and 4 shows. */
-  rung: [number, number, number];
-  ladderEdits: [string | null, string | null, string | null];
+  /** Levels after the welcome deal: visits 2, 3, ... */
+  levels: number;
+  /** Which idea each level shows, and what the business typed over it (null: the idea). */
+  rung: number[];
+  ladderEdits: (string | null)[];
   passOn: boolean;
   passCount: number;
+  /** The last level comes again each time a regular redeems it. */
+  repeatLast: boolean;
+  /** The last level loses value over time: worth lastValue dollars, less lastDecayPercent every lastDecayDays. */
+  lastDecay: boolean;
+  lastValue: string;
+  lastDecayPercent: number;
+  lastDecayDays: number;
 };
 
 export const SPREAD_MAX = 10;
 export const PASS_MAX = 3;
+export { MAX_LEVELS };
 
 export function newDraft(name: string | null): SetupDraft {
   return {
@@ -162,10 +172,16 @@ export function newDraft(name: string | null): SetupDraft {
     spread: false,
     spreadCount: 3,
     ladderOn: true,
+    levels: 3,
     rung: [0, 0, 0],
     ladderEdits: [null, null, null],
     passOn: true,
     passCount: 1,
+    repeatLast: false,
+    lastDecay: false,
+    lastValue: "",
+    lastDecayPercent: 10,
+    lastDecayDays: 7,
   };
 }
 
@@ -176,7 +192,26 @@ export function draftFrom(saved: unknown, name: string | null): SetupDraft {
   const draft = { ...base, ...(saved as Partial<SetupDraft>) };
   if (!businessTypes.some((t) => t.id === draft.type)) draft.type = null;
   draft.step = (Math.min(Math.max(Number(draft.step) || 0, 0), 5) as SetupStep);
-  return draft;
+  return withLevels(draft, Math.min(Math.max(Number(draft.levels) || 3, 1), MAX_LEVELS));
+}
+
+/** The draft with this many levels: new ones start with their own idea, removed ones go. */
+export function withLevels(draft: SetupDraft, levels: number): SetupDraft {
+  const rung = Array.from({ length: levels }, (_, i) => draft.rung[i] ?? 0);
+  const ladderEdits = Array.from({ length: levels }, (_, i) => draft.ladderEdits[i] ?? null);
+  return { ...draft, levels, rung, ladderEdits };
+}
+
+/** The ideas for a level: visits 2 and 3 have their own; later levels share the best ones. */
+export function levelIdeas(draft: SetupDraft, level: number): string[] {
+  const rungs = businessType(draft.type).rungs;
+  return rungs[Math.min(level, rungs.length - 1)];
+}
+
+/** The last level's value in cents, when it loses value over time. */
+export function lastValueCents(draft: SetupDraft): number | null {
+  const dollars = Number(draft.lastValue.replace(/[$,\s]/g, ""));
+  return draft.lastValue.trim() && Number.isFinite(dollars) && dollars > 0 ? Math.round(dollars * 100) : null;
 }
 
 /** The three ideas showing for the welcome deal. */
@@ -189,10 +224,14 @@ export function dealTitle(draft: SetupDraft): string {
   return draft.dealTitle ?? shownIdeas(draft)[draft.pick] ?? "";
 }
 
-/** What visits 2, 3 and 4 give. */
-export function ladderSteps(draft: SetupDraft): [string, string, string] {
-  const rungs = businessType(draft.type).rungs;
-  return [0, 1, 2].map((i) => draft.ladderEdits[i] ?? rungs[i][draft.rung[i] % rungs[i].length]) as [string, string, string];
+/** What each level gives: visit 2, visit 3, and so on. */
+export function ladderSteps(draft: SetupDraft): string[] {
+  return Array.from({ length: draft.levels }, (_, i) => {
+    const ideas = levelIdeas(draft, i);
+    // Levels past the third share the best ideas, each starting on a different one.
+    const start = Math.max(0, i - 2);
+    return draft.ladderEdits[i] ?? ideas[((draft.rung[i] ?? 0) + start) % ideas.length];
+  });
 }
 
 export type MyBusiness = {
@@ -252,7 +291,8 @@ export async function saveSetupDraft(draft: SetupDraft): Promise<void> {
 export async function finishSetup(draft: SetupDraft, timeZone: string): Promise<SetupResult | { error: string }> {
   const client = browserClient();
   if (!client) return { error: "The business setup isn't switched on here yet." };
-  const [visit2, visit3, visit4] = ladderSteps(draft);
+  const steps = ladderSteps(draft).map((s) => s.trim());
+  const decay = draft.lastDecay && lastValueCents(draft) !== null;
   const { data, error } = await client.rpc("finish_business_setup", {
     payload: {
       name: draft.name.trim(),
@@ -265,7 +305,15 @@ export async function finishSetup(draft: SetupDraft, timeZone: string): Promise<
       about: draft.about.trim(),
       timeZone,
       deal: { title: dealTitle(draft).trim(), terms: draft.terms.trim(), spread: draft.spread ? draft.spreadCount : 0 },
-      ladder: { on: draft.ladderOn, steps: [visit2.trim(), visit3.trim(), visit4.trim()], passOns: draft.passOn ? draft.passCount : 0 },
+      ladder: {
+        on: draft.ladderOn,
+        steps,
+        passOns: draft.passOn ? draft.passCount : 0,
+        repeatLast: draft.repeatLast,
+        lastValueCents: decay ? lastValueCents(draft) : null,
+        lastDecayPercent: decay ? draft.lastDecayPercent : 0,
+        lastDecayDays: draft.lastDecayDays,
+      },
     },
   });
   if (error || !data) return { error: setupErrorText(error) };

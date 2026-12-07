@@ -12,10 +12,13 @@ import {
   businessTypes,
   dealTitle,
   ladderSteps,
+  levelIdeas,
+  MAX_LEVELS,
   PASS_MAX,
   priceLevels,
   shownIdeas,
   SPREAD_MAX,
+  withLevels,
   type SetupDraft,
   type SetupResult,
 } from "@/lib/setup";
@@ -328,7 +331,8 @@ export function DealStep({ draft, update, name }: { draft: SetupDraft; update: U
         <span className="text-sm">
           <b className="block">Place more within a 10-minute walk</b>
           <span className="text-muted">
-            More people pass them, and each one hands out the same deal. Your first pin always goes at your door.
+            More people pass them, and each one hands out the same deal. They all start at your door with the first one;
+            once you&apos;re live, move each extra pin to a nearby spot from Your drops.
           </span>
         </span>
       </label>
@@ -350,11 +354,11 @@ export function DealStep({ draft, update, name }: { draft: SetupDraft; update: U
 
 export function LadderStep({ draft, update }: { draft: SetupDraft; update: Update }) {
   const steps = ladderSteps(draft);
-  const pools = businessType(draft.type).rungs;
+  const last = steps.length - 1;
   return (
     <div className="flex flex-col gap-5">
       <p className="text-sm text-muted">
-        Each visit unlocks the next reward, straight into their bag. After the fourth visit they&apos;re one of your
+        Each visit unlocks the next reward, straight into their bag. After visit {draft.levels + 1} they&apos;re one of your
         regulars. This is the part that keeps people coming back.
       </p>
       <label className={choiceCard}>
@@ -371,6 +375,14 @@ export function LadderStep({ draft, update }: { draft: SetupDraft; update: Updat
       </label>
       {draft.ladderOn && (
         <>
+          <Stepper
+            label="Levels after the welcome deal"
+            value={draft.levels}
+            min={1}
+            max={MAX_LEVELS}
+            unit={draft.levels === 1 ? "level, so 2 visits in all" : `levels, so ${draft.levels + 1} visits in all`}
+            onChange={(levels) => update(withLevels(draft, levels))}
+          />
           <ol className="flex flex-col gap-3">
             <li className="flex items-start gap-3">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent font-bold text-on-accent">1</span>
@@ -392,7 +404,7 @@ export function LadderStep({ draft, update }: { draft: SetupDraft; update: Updat
                     value={value}
                     maxLength={70}
                     onChange={(e) => {
-                      const ladderEdits = [...draft.ladderEdits] as SetupDraft["ladderEdits"];
+                      const ladderEdits = [...draft.ladderEdits];
                       ladderEdits[i] = e.target.value;
                       update({ ladderEdits });
                     }}
@@ -404,9 +416,9 @@ export function LadderStep({ draft, update }: { draft: SetupDraft; update: Updat
                   aria-label={`Show a different idea for visit ${i + 2}`}
                   title="Different idea"
                   onClick={() => {
-                    const rung = [...draft.rung] as SetupDraft["rung"];
-                    rung[i] = (rung[i] + 1) % pools[i].length;
-                    const ladderEdits = [...draft.ladderEdits] as SetupDraft["ladderEdits"];
+                    const rung = [...draft.rung];
+                    rung[i] = ((rung[i] ?? 0) + 1) % levelIdeas(draft, i).length;
+                    const ladderEdits = [...draft.ladderEdits];
                     ladderEdits[i] = null;
                     update({ rung, ladderEdits });
                   }}
@@ -421,17 +433,80 @@ export function LadderStep({ draft, update }: { draft: SetupDraft; update: Updat
             className={`${secondaryButton} self-start`}
             onClick={() =>
               update({
-                rung: draft.rung.map((n, i) => (n + 1) % pools[i].length) as SetupDraft["rung"],
-                ladderEdits: [null, null, null],
+                rung: draft.rung.map((n, i) => (n + 1) % levelIdeas(draft, i).length),
+                ladderEdits: draft.ladderEdits.map(() => null),
               })
             }
           >
             <RefreshIcon />
             Show me different ideas
           </button>
+          <fieldset className="flex flex-col gap-2 rounded-lg border border-line p-3">
+            <legend className="px-1 text-sm font-semibold">The last level (visit {last + 2})</legend>
+            <label className={choiceCard}>
+              <input
+                type="checkbox"
+                checked={draft.repeatLast}
+                onChange={(e) => update({ repeatLast: e.target.checked })}
+                className="mt-1 size-4 accent-accent"
+              />
+              <span className="text-sm">
+                <b className="block">Repeats for regulars</b>
+                <span className="text-muted">Each time a regular redeems it, they get it again.</span>
+              </span>
+            </label>
+            <label className={choiceCard}>
+              <input
+                type="checkbox"
+                checked={draft.lastDecay}
+                onChange={(e) => update({ lastDecay: e.target.checked })}
+                className="mt-1 size-4 accent-accent"
+              />
+              <span className="text-sm">
+                <b className="block">Loses value over time</b>
+                <span className="text-muted">Worth a little less the longer it waits, so regulars come back sooner.</span>
+              </span>
+            </label>
+            {draft.lastDecay && (
+              <div className="grid grid-cols-3 gap-2">
+                <label className={labelClass}>
+                  Worth ($)
+                  <input
+                    className={inputClass}
+                    inputMode="decimal"
+                    placeholder="10"
+                    value={draft.lastValue}
+                    onChange={(e) => update({ lastValue: e.target.value })}
+                  />
+                </label>
+                <label className={labelClass}>
+                  Loses (%)
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={draft.lastDecayPercent}
+                    onChange={(e) => update({ lastDecayPercent: Math.min(90, Math.max(1, Number(e.target.value) || 1)) })}
+                  />
+                </label>
+                <label className={labelClass}>
+                  Every (days)
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={draft.lastDecayDays}
+                    onChange={(e) => update({ lastDecayDays: Math.min(365, Math.max(1, Number(e.target.value) || 1)) })}
+                  />
+                </label>
+              </div>
+            )}
+          </fieldset>
           <p className={note}>
-            Ladder rewards always keep their full value: they never shrink over time. Each one can be used for 30 days,
-            at most one a day. After visit 4 they&apos;re a regular, and your weekly count shows them.
+            Ladder rewards keep their full value unless you choose otherwise for the last level. Each one can be used for
+            30 days, at most one a day. After visit {last + 2} they&apos;re a regular, and your weekly count shows them.
           </p>
           <label className={choiceCard}>
             <input
@@ -496,11 +571,18 @@ export function CounterStep({ name }: { name: string }) {
 export function LiveSummary({ draft }: { draft: SetupDraft }) {
   const rows: [string, string][] = [
     ["Welcome deal", dealTitle(draft)],
-    ["On the map", draft.spread ? `At your door, plus ${draft.spreadCount} more within a 10-minute walk` : "One pin, at your door"],
+    [
+      "On the map",
+      draft.spread
+        ? `${draft.spreadCount + 1} pins at your door: move the extra ${draft.spreadCount === 1 ? "one" : draft.spreadCount} nearby from Your drops`
+        : "One pin, at your door",
+    ],
     [
       "Ladder",
       draft.ladderOn
-        ? "On: visits 2 to 4 each unlock a reward" +
+        ? `On: ${draft.levels === 1 ? "visit 2 unlocks a reward" : `visits 2 to ${draft.levels + 1} each unlock a reward`}` +
+          (draft.repeatLast ? ", the last one repeats for regulars" : "") +
+          (draft.lastDecay ? ", the last one loses value over time" : "") +
           (draft.passOn ? `, and new customers can bring ${draft.passCount === 1 ? "a friend" : `${draft.passCount} friends`}` : "")
         : "Off",
     ],
@@ -545,10 +627,22 @@ export function DoneScreen({
           {live
             ? result.drops.length === 1
               ? "One pin, at your door. You can move or pause it from Your drops."
-              : `${result.drops.length} pins, at your door and nearby. You can move or pause any of them from Your drops.`
+              : `${result.drops.length} pins, all at your door for now.`
             : "A person looks at new deals from accounts under review. You'll see it go live on your business page."}
         </p>
       </div>
+      {result.drops.length > 1 && (
+        <div className="flex flex-col gap-2 rounded-lg bg-accent-wash px-3 py-2.5 text-sm">
+          <b className="font-semibold">Next: move your extra pins</b>
+          <span>
+            Open each one in Your drops and drag it, or tap the map, to a nearby spot people walk past: a corner, a park, a
+            busy sidewalk. Keep one at your door.
+          </span>
+          <Link href="/" className="self-start font-medium text-accent hover:underline">
+            Go to Your drops
+          </Link>
+        </div>
+      )}
       <section className="flex flex-col gap-2 rounded-xl border border-line p-4">
         <h2 className="text-base font-semibold">What happens next</h2>
         <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm">

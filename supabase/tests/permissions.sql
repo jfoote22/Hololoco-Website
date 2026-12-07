@@ -3250,8 +3250,8 @@ begin
           v_json ->> 'id' ~ '^[a-z2-9]{8}$' and v_json ->> 'name' = 'Front counter'
           and (select count(*) from public.my_counters()) = 1, v_json::text);
   perform perm_test.expect('a counter card needs a name', $q$select public.save_counter(null, ' ', 63.0, -30.0)$q$, 'bad_name');
-  perform perm_test.expect('a ladder has four steps',
-    $q$select public.save_ladder('{"active": true, "steps": [{"step": 1, "title": "a", "savings": "b"}]}')$q$, 'ladder_needs_four');
+  perform perm_test.expect('a ladder needs the welcome deal and at least one level',
+    $q$select public.save_ladder('{"active": true, "steps": [{"step": 1, "title": "a", "savings": "b"}]}')$q$, 'ladder_steps');
   v_json := public.save_ladder('{"active": true, "validDays": 30, "waitHours": 20, "passOns": 1, "steps": [
     {"step": 1, "title": "First visit", "savings": "Free cookie"},
     {"step": 2, "title": "Second visit", "savings": "Free coffee"},
@@ -3544,12 +3544,9 @@ begin
   perform set_config('t.sw', v_json -> 'drops' -> 0 ->> 'id', false);
   perform set_config('t.sctr', v_json -> 'counter' ->> 'id', false);
   insert into perm_test.results (test, passed, detail)
-  values ('the setup puts the welcome deal on the map: at the door, and 2 more within a 10-minute walk',
+  values ('the setup puts the welcome deal on the map: every pin at the door, for the business to move',
           jsonb_array_length(v_json -> 'drops') = 3
-          and (v_json -> 'drops' -> 0 ->> 'lat')::float8 = 64.0 and (v_json -> 'drops' -> 0 ->> 'lng')::float8 = -20.0
-          and (select bool_and(extensions.st_distance(d.geom::extensions.geography,
-                 extensions.st_setsrid(extensions.st_makepoint(-20.0, 64.0), 4326)::extensions.geography) between 200 and 850)
-               from public.drops d where d.owner_id = auth.uid() and d.id <> current_setting('t.sw')), v_json::text);
+          and (select bool_and(d.lat = 64.0 and d.lng = -20.0) from public.drops d where d.owner_id = auth.uid()), v_json::text);
   insert into perm_test.results (test, passed, detail)
   values ('welcome deals never lose value and can''t be traded',
           (select count(*) = 3 and bool_and(o.welcome and o.decay_percent = 0 and not o.tradeable and o.category = 'fun')
@@ -3618,10 +3615,73 @@ end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
 
+-- The ladder's length and its last level: six steps, then back to three, with a last level
+-- worth $10 that loses 20% a week and repeats for regulars.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$
+declare v_long jsonb; v_short jsonb;
+begin
+  v_long := public.save_ladder('{"active": true, "passOns": 2, "steps": [
+    {"step": 1, "title": "First visit", "savings": "Free entry"}, {"step": 2, "title": "Visit 2", "savings": "Free snack"},
+    {"step": 3, "title": "Visit 3", "savings": "Free drink"}, {"step": 4, "title": "Visit 4", "savings": "Free rental"},
+    {"step": 5, "title": "Visit 5", "savings": "Free hour"}, {"step": 6, "title": "Visit 6", "savings": "Free tournament"}]}');
+  perform perm_test.expect('only a last level with a value can lose value',
+    $q$select public.save_ladder('{"active": true, "lastDecayPercent": 20, "steps": [
+      {"step": 1, "title": "First visit", "savings": "Free entry"}, {"step": 2, "title": "Visit 2", "savings": "Free snack"}]}')$q$,
+    'decay_needs_value');
+  v_short := public.save_ladder('{"active": true, "passOns": 2, "repeatLast": true, "lastDecayPercent": 20, "lastDecayDays": 7,
+    "steps": [{"step": 1, "title": "First visit", "savings": "Free entry"}, {"step": 2, "title": "Visit 2", "savings": "Free snack"},
+              {"step": 3, "title": "Visit 3", "savings": "$10 off any game", "valueCents": 1000}]}');
+  insert into perm_test.results (test, passed, detail)
+  values ('a ladder can be longer or shorter, and levels taken off the end go',
+          jsonb_array_length(v_long -> 'steps') = 6 and jsonb_array_length(v_short -> 'steps') = 3
+          and (v_short ->> 'repeatLast')::boolean and (v_short ->> 'lastDecayPercent')::int = 20
+          and jsonb_array_length(public.my_ladder() -> 'steps') = 3, v_short::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- The first-timer comes back (a day later each time) and climbs to the last level.
+update public.regulars set last_at = now() - interval '21 hours'
+where business_id = 'e1e1e1e1-0000-4000-8000-000000000051' and player_id = 'e2e2e2e2-0000-4000-8000-000000000052';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e2e2e2e2-0000-4000-8000-000000000052","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.redeem_at_counter(
+    (select (j ->> 'id')::uuid from public.my_inventory() j where j -> 'ladder' ->> 'step' = '2' and j ->> 'status' = 'held' limit 1),
+    current_setting('t.sctr'), 64.0, -20.0, 5);
+  perform set_config('t.slast', v_json -> 'next' ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('the last level says how long the ladder is, repeats, and loses value when the business chose that',
+          (v_json ->> 'visit')::int = 2 and v_json -> 'next' -> 'ladder' ->> 'step' = '3'
+          and v_json -> 'next' -> 'ladder' ->> 'of' = '3' and (v_json -> 'next' -> 'ladder' ->> 'repeats')::boolean
+          and (v_json -> 'next' -> 'drop' -> 'offer' ->> 'decayPercent')::int = 20
+          and (v_json -> 'next' ->> 'valueNowCents')::int = 1000, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+update public.regulars set last_at = now() - interval '21 hours'
+where business_id = 'e1e1e1e1-0000-4000-8000-000000000051' and player_id = 'e2e2e2e2-0000-4000-8000-000000000052';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e2e2e2e2-0000-4000-8000-000000000052","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.redeem_at_counter(current_setting('t.slast')::uuid, current_setting('t.sctr'), 64.0, -20.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('a regular who redeems the last level gets it again',
+          (v_json ->> 'visit')::int = 3 and v_json -> 'next' -> 'ladder' ->> 'step' = '3', v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 392, count(*)::text || ' of 392'
+select 'every test recorded a result', count(*) = 396, count(*)::text || ' of 396'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================

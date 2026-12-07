@@ -24,7 +24,8 @@ export type Counter = {
 };
 
 export type LadderStep = {
-  step: 1 | 2 | 3 | 4;
+  /** 1 is the welcome deal (the first visit); 2 to 11 are the levels that bring people back. */
+  step: number;
   title: string;
   savings: string;
   terms: string;
@@ -32,11 +33,19 @@ export type LadderStep = {
   look: string;
 };
 
+/** The welcome deal and 1 to 10 levels after it. */
+export const MAX_LEVELS = 10;
+
 export type Ladder = {
   active: boolean;
   validDays: number;
   waitHours: number;
   passOns: number;
+  /** The last level comes again each time a regular redeems it. */
+  repeatLast: boolean;
+  /** The last level loses this much of its value every lastDecayDays days (0: never). Needs a value. */
+  lastDecayPercent: number;
+  lastDecayDays: number;
   steps: LadderStep[];
 };
 
@@ -72,7 +81,10 @@ export function businessErrorText(error: DbError): string {
   if (message.includes("bad_location")) return "Choose where the card stands.";
   if (message.includes("limit_counters")) return "That's 10 counter cards, the most there can be. Retire one first.";
   if (message.includes("counter_not_found")) return "That card isn't one of yours, or it's been retired.";
-  if (message.includes("ladder_needs_four")) return "A ladder has four coupons: one for each of the first four visits.";
+  if (message.includes("ladder_needs_four") || message.includes("ladder_steps"))
+    return `A ladder has the welcome deal and 1 to ${MAX_LEVELS} levels after it.`;
+  if (message.includes("decay_needs_value"))
+    return "To lose value over time, the last level needs a value: say what it's worth in dollars.";
   if (message.includes("ladder_step_empty")) return "Give every visit a title and say what they get.";
   if (message.includes("no_links")) return "Coupons can't have web links in them.";
   if (message.includes("founding_not_open")) return "Founding spots open on February 1.";

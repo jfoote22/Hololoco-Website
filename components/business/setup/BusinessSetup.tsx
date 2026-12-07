@@ -22,6 +22,7 @@ import {
   draftFrom,
   finishSetup,
   ladderSteps,
+  lastValueCents,
   saveSetupDraft,
   stepNames,
   type MyBusiness,
@@ -121,6 +122,8 @@ export function BusinessSetup({
     if (step === 2 && !dealTitle(draft).trim()) return "Say what your welcome deal gives.";
     if (step === 3 && draft.ladderOn && ladderSteps(draft).some((s) => !s.trim()))
       return "Give every visit a reward, or turn the ladder off.";
+    if (step === 3 && draft.ladderOn && draft.lastDecay && lastValueCents(draft) === null)
+      return "Say what the last level is worth in dollars, or turn off losing value.";
     return null;
   }
 

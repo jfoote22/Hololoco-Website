@@ -6,6 +6,8 @@
 
 import { browserClient } from "@/lib/supabase/browser";
 import { businessErrorText, MAX_LEVELS } from "@/lib/business";
+import type { LngLat } from "@/lib/map/engine";
+import { metresBetween, WALK_M } from "@/lib/map/walk";
 
 export type BusinessTypeId = "coffee" | "restaurant" | "bar" | "shop" | "games" | "fitness" | "beauty" | "other";
 export type PriceLevel = "low" | "mid" | "high";
@@ -132,6 +134,8 @@ export type SetupDraft = {
   terms: string;
   spread: boolean;
   spreadCount: number;
+  /** Where each extra pin goes, placed on the setup's map; null until it's placed. */
+  spots: (LngLat | null)[];
   ladderOn: boolean;
   /** Levels after the welcome deal: visits 2, 3, ... */
   levels: number;
@@ -171,6 +175,7 @@ export function newDraft(name: string | null): SetupDraft {
     terms: "First visit only. One per person.",
     spread: false,
     spreadCount: 3,
+    spots: [],
     ladderOn: true,
     levels: 3,
     rung: [0, 0, 0],
@@ -192,7 +197,30 @@ export function draftFrom(saved: unknown, name: string | null): SetupDraft {
   const draft = { ...base, ...(saved as Partial<SetupDraft>) };
   if (!businessTypes.some((t) => t.id === draft.type)) draft.type = null;
   draft.step = (Math.min(Math.max(Number(draft.step) || 0, 0), 5) as SetupStep);
+  draft.spots = Array.isArray(draft.spots) ? draft.spots.map(spotFrom) : [];
   return withLevels(draft, Math.min(Math.max(Number(draft.levels) || 3, 1), MAX_LEVELS));
+}
+
+function spotFrom(saved: unknown): LngLat | null {
+  const at = saved as Partial<LngLat> | null;
+  return at && Number.isFinite(at.lat) && Number.isFinite(at.lng) ? { lat: Number(at.lat), lng: Number(at.lng) } : null;
+}
+
+/** One spot for each extra pin, null where it isn't placed yet. */
+export function extraSpots(draft: SetupDraft): (LngLat | null)[] {
+  return Array.from({ length: draft.spreadCount }, (_, i) => draft.spots[i] ?? null);
+}
+
+/** What's wrong with the extra pins' spots, if anything. */
+export function spotsProblem(draft: SetupDraft): string | null {
+  if (!draft.spread || draft.lat === null || draft.lng === null) return null;
+  const door = { lat: draft.lat, lng: draft.lng };
+  const spots = extraSpots(draft);
+  const open = spots.findIndex((at) => at === null);
+  if (open >= 0) return `Place pin ${open + 1} on the map, or choose fewer pins.`;
+  const far = spots.findIndex((at) => at !== null && metresBetween(door, at) > WALK_M);
+  if (far >= 0) return `Pin ${far + 1} is more than a 10-minute walk from your door. Move it closer.`;
+  return null;
 }
 
 /** The draft with this many levels: new ones start with their own idea, removed ones go. */
@@ -258,8 +286,12 @@ export type SetupResult = {
   business: MyBusiness;
 };
 
-export function setupErrorText(error: { message?: string; code?: string } | null): string {
+export function setupErrorText(error: { message?: string; code?: string; details?: string } | null): string {
   const message = error?.message ?? "";
+  if (message.includes("spot_crowded")) {
+    const pin = crowdedPin(error);
+    return `${pin ? `Pin ${pin}'s spot` : "One pin's spot"} already has 20 or more pins within 100 m. Move it a little further away.`;
+  }
   if (message.includes("plan_needed")) return "Putting deals on the map comes with the Business plan.";
   if (message.includes("setup_done")) return "This business is already set up. Change your deals and ladder from your business page.";
   if (message.includes("adult_needed")) return "Confirm you're 18 or older and allowed to post for this business.";
@@ -267,10 +299,26 @@ export function setupErrorText(error: { message?: string; code?: string } | null
   if (message.includes("bad_type")) return "Choose what kind of business it is.";
   if (message.includes("bad_location")) return "Find your address, or tap the map where your door is.";
   if (message.includes("deal_empty")) return "Say what your welcome deal gives, in up to 70 characters.";
-  if (message.includes("bad_spread")) return `Place up to ${SPREAD_MAX} more pins.`;
+  if (message.includes("bad_spread")) return `Place up to ${SPREAD_MAX} more pins, each on the map.`;
+  if (message.includes("spot_too_far")) return "Each extra pin has to be within a 10-minute walk of your door.";
   if (message.includes("bad_pass_ons")) return `Each new customer can bring up to ${PASS_MAX} friends.`;
   if (message.includes("draft_too_big")) return "That's more than the setup can keep. Shorten what you've written.";
   return businessErrorText(error);
+}
+
+/** Which spots already have 20 public pins within 100 m, so a pin there couldn't go live. */
+export async function crowdedSpots(spots: (LngLat | null)[]): Promise<boolean[]> {
+  const client = browserClient();
+  if (!client) return [];
+  const { data, error } = await client.rpc("crowded_spots", { spots });
+  return error || !Array.isArray(data) ? [] : (data as boolean[]);
+}
+
+/** The extra pin whose spot was too crowded to go live, if that's what went wrong. */
+export function crowdedPin(error: { message?: string; details?: string } | null): number | null {
+  if (!error?.message?.includes("spot_crowded")) return null;
+  const pin = Number(error.details);
+  return Number.isInteger(pin) && pin > 0 ? pin : null;
 }
 
 export async function myBusiness(): Promise<MyBusiness | null> {
@@ -288,7 +336,12 @@ export async function saveSetupDraft(draft: SetupDraft): Promise<void> {
   await client.rpc("save_business_draft", { draft });
 }
 
-export async function finishSetup(draft: SetupDraft, timeZone: string): Promise<SetupResult | { error: string }> {
+const round7 = (n: number) => Math.round(n * 1e7) / 1e7;
+
+export async function finishSetup(
+  draft: SetupDraft,
+  timeZone: string,
+): Promise<SetupResult | { error: string; crowdedPin?: number | null }> {
   const client = browserClient();
   if (!client) return { error: "The business setup isn't switched on here yet." };
   const steps = ladderSteps(draft).map((s) => s.trim());
@@ -304,7 +357,12 @@ export async function finishSetup(draft: SetupDraft, timeZone: string): Promise<
       lng: draft.lng,
       about: draft.about.trim(),
       timeZone,
-      deal: { title: dealTitle(draft).trim(), terms: draft.terms.trim(), spread: draft.spread ? draft.spreadCount : 0 },
+      deal: {
+        title: dealTitle(draft).trim(),
+        terms: draft.terms.trim(),
+        spread: draft.spread ? draft.spreadCount : 0,
+        spots: draft.spread ? extraSpots(draft).map((at) => at && { lat: round7(at.lat), lng: round7(at.lng) }) : [],
+      },
       ladder: {
         on: draft.ladderOn,
         steps,
@@ -316,6 +374,6 @@ export async function finishSetup(draft: SetupDraft, timeZone: string): Promise<
       },
     },
   });
-  if (error || !data) return { error: setupErrorText(error) };
+  if (error || !data) return { error: setupErrorText(error), crowdedPin: crowdedPin(error) };
   return data as SetupResult;
 }

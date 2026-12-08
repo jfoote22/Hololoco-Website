@@ -4,7 +4,8 @@
 // (the business, its welcome deal, the first-timer ladder, its counter card, going live) and
 // the end. The answers are saved at every step, so it can be finished later or elsewhere.
 // While it's open, the business's pin stands on the map at its door: drag it, or tap the map
-// on the first step, to move it.
+// on the first step, to move it. The steps also have a small map of their own (SpotMap), so
+// they work on a phone too: the door on the first, the extra welcome pins on the second.
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -20,17 +21,28 @@ import {
   businessType,
   dealTitle,
   draftFrom,
+  extraSpots,
   finishSetup,
   ladderSteps,
   lastValueCents,
   saveSetupDraft,
+  spotsProblem,
   stepNames,
   type MyBusiness,
   type SetupDraft,
   type SetupResult,
   type SetupStep,
 } from "@/lib/setup";
-import { BusinessStep, CounterStep, DealStep, DoneScreen, LadderStep, LiveSummary, WelcomeScreen } from "./SetupSteps";
+import {
+  BusinessStep,
+  CounterStep,
+  DealStep,
+  DoneScreen,
+  LadderStep,
+  LiveSummary,
+  WelcomeScreen,
+  type CrowdedPin,
+} from "./SetupSteps";
 
 const AUSTIN = { lat: 30.2672, lng: -97.7431 };
 const note = "rounded-lg bg-wash px-3 py-2.5 text-sm";
@@ -53,6 +65,7 @@ export function BusinessSetup({
   const [result, setResult] = useState<SetupResult | null>(null);
   const [founding, setFounding] = useState<{ open: boolean; left: number; until: string } | null>(null);
   const [asked, setAsked] = useState(false);
+  const [crowded, setCrowded] = useState<CrowdedPin | null>(null);
   // The step's heading (or the end screen), focused after each move so screen readers follow.
   const heading = useRef<HTMLElement | null>(null);
   const focusHere = useCallback((el: HTMLElement | null) => {
@@ -120,6 +133,7 @@ export function BusinessSetup({
       if (!business.adultConfirmed && !draft.adult) return "Confirm you're 18 or older and allowed to post for this business.";
     }
     if (step === 2 && !dealTitle(draft).trim()) return "Say what your welcome deal gives.";
+    if (step === 2) return spotsProblem(draft);
     if (step === 3 && draft.ladderOn && ladderSteps(draft).some((s) => !s.trim()))
       return "Give every visit a reward, or turn the ladder off.";
     if (step === 3 && draft.ladderOn && draft.lastDecay && lastValueCents(draft) === null)
@@ -150,11 +164,25 @@ export function BusinessSetup({
   }
 
   async function goLive() {
+    // A setup begun before the pin map can come here with extra pins not placed yet.
+    const unplaced = spotsProblem(draft);
+    if (unplaced) {
+      goTo(2);
+      return setProblem(unplaced);
+    }
     setBusy(true);
     setProblem(null);
     const out = await finishSetup(draft, browserTimeZone());
     setBusy(false);
-    if ("error" in out) return setProblem(out.error);
+    if ("error" in out) {
+      // An extra pin on a crowded spot: back to the pin map, with that pin ready to move.
+      const at = out.crowdedPin ? extraSpots(draft)[out.crowdedPin - 1] : null;
+      if (out.crowdedPin && at) {
+        setCrowded({ pin: out.crowdedPin, at });
+        return goTo(2);
+      }
+      return setProblem(out.error);
+    }
     setResult(out);
     setDraft((d) => ({ ...d, step: 6 }));
     settle();
@@ -230,7 +258,7 @@ export function BusinessSetup({
             onPickPlace={pickPlace}
           />
         )}
-        {step === 2 && <DealStep draft={draft} update={update} name={name} />}
+        {step === 2 && <DealStep draft={draft} update={update} name={name} crowded={crowded} />}
         {step === 3 && <LadderStep draft={draft} update={update} />}
         {step === 4 && <CounterStep name={name} />}
         {step === 5 && (

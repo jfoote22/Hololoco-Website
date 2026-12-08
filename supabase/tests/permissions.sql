@@ -3568,6 +3568,86 @@ begin
 end $$;
 reset role;
 
+-- A business that places its extra welcome pins on the setup's map: they go where it put
+-- them, and one further than a 10-minute walk from the door is refused.
+insert into auth.users (id, aud, role, email) values
+  ('e5e5e5e5-0000-4000-8000-000000000055', 'authenticated', 'authenticated', 'setupspots@example.invalid');
+update public.profiles set plan = 'business' where id = 'e5e5e5e5-0000-4000-8000-000000000055';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e5e5e5e5-0000-4000-8000-000000000055","role":"authenticated"}', false);
+do $$
+declare
+  v_base jsonb := jsonb_set(jsonb_set(current_setting('t.setup')::jsonb, '{name}', '"Spot Games"'), '{lat}', '64.1');
+  v_json jsonb;
+begin
+  perform perm_test.expect('an extra welcome pin can''t be further than a 10-minute walk from the door',
+    format('select public.finish_business_setup(%L)',
+           jsonb_set(v_base, '{deal,spots}', '[{"lat": 64.1036, "lng": -20.0}, {"lat": 64.12, "lng": -20.0}]')),
+    'spot_too_far');
+  perform perm_test.expect('the setup needs a spot for each extra pin',
+    format('select public.finish_business_setup(%L)', jsonb_set(v_base, '{deal,spots}', '[{"lat": 64.1036, "lng": -20.0}]')),
+    'bad_spread');
+  v_json := public.finish_business_setup(
+    jsonb_set(v_base, '{deal,spots}', '[{"lat": 64.1036, "lng": -20.0}, {"lat": 64.1, "lng": -20.01}]'));
+  insert into perm_test.results (test, passed, detail)
+  values ('the setup puts the first welcome pin at the door and each extra one where the business placed it',
+          jsonb_array_length(v_json -> 'drops') = 3
+          and (v_json -> 'drops' -> 0 ->> 'lat')::float8 = 64.1 and (v_json -> 'drops' -> 0 ->> 'lng')::float8 = -20.0
+          and (v_json -> 'drops' -> 1 ->> 'lat')::float8 = 64.1036 and (v_json -> 'drops' -> 1 ->> 'lng')::float8 = -20.0
+          and (v_json -> 'drops' -> 2 ->> 'lat')::float8 = 64.1 and (v_json -> 'drops' -> 2 ->> 'lng')::float8 = -20.01
+          and (select count(*) = 3 from public.offers o join public.drops d on d.id = o.drop_id
+               where d.owner_id = auth.uid() and o.welcome), v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- The setup's pin map asks which spots are crowded as pins are placed.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e5e5e5e5-0000-4000-8000-000000000055","role":"authenticated"}', false);
+insert into perm_test.results (test, passed, detail)
+select 'the pin map says which spots already have 20 public pins within 100 m',
+       public.crowded_spots('[{"lat": 46.0001, "lng": -30.0}, {"lat": 46.0, "lng": -30.004}, null]')
+         = '[true, false, false]'::jsonb,
+       public.crowded_spots('[{"lat": 46.0001, "lng": -30.0}, {"lat": 46.0, "lng": -30.004}, null]')::text;
+reset role;
+select set_config('request.jwt.claims', '', false);
+set role anon;
+do $$ begin
+  perform perm_test.expect('signed-out visitors can''t ask which spots are crowded',
+    'select public.crowded_spots(''[]'')', 'permission denied%');
+end $$;
+reset role;
+
+-- An extra pin placed on a crowded spot (the 20 drops at 46.0, -30.0 from the crowding
+-- tests) is refused, naming the pin, and nothing goes on the map.
+insert into auth.users (id, aud, role, email) values
+  ('e6e6e6e6-0000-4000-8000-000000000056', 'authenticated', 'authenticated', 'setupcrowd@example.invalid');
+update public.profiles set plan = 'business' where id = 'e6e6e6e6-0000-4000-8000-000000000056';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e6e6e6e6-0000-4000-8000-000000000056","role":"authenticated"}', false);
+do $$
+declare
+  v_payload jsonb := jsonb_set(jsonb_set(jsonb_set(current_setting('t.setup')::jsonb, '{name}', '"Crowd Games"'),
+                                         '{lat}', '46.0'), '{lng}', '-30.004');
+  v_detail text;
+begin
+  v_payload := jsonb_set(v_payload, '{deal,spots}', '[{"lat": 46.0, "lng": -30.002}, {"lat": 46.0001, "lng": -30.0}]');
+  begin
+    perform public.finish_business_setup(v_payload);
+    insert into perm_test.results (test, passed, detail)
+    values ('an extra welcome pin on a crowded spot is refused, naming the pin', false, 'it worked');
+  exception when raise_exception then
+    get stacked diagnostics v_detail = pg_exception_detail;
+    insert into perm_test.results (test, passed, detail)
+    values ('an extra welcome pin on a crowded spot is refused, naming the pin',
+            sqlerrm = 'spot_crowded' and v_detail = '2'
+            and not exists (select 1 from public.drops d where d.owner_id = auth.uid())
+            and (public.my_business() ->> 'setupDone') is distinct from 'true', sqlerrm || ' ' || coalesce(v_detail, ''));
+  end;
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
 -- Someone picks up the welcome deal, then turns out to have been before: it's not for them,
 -- and the business's other welcome pins leave their map.
 set role authenticated;
@@ -3731,7 +3811,7 @@ select set_config('request.jwt.claims', '', false);
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 400, count(*)::text || ' of 400'
+select 'every test recorded a result', count(*) = 406, count(*)::text || ' of 406'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -3752,7 +3832,8 @@ delete from auth.users where id in (
   'c2c2c2c2-0000-4000-8000-000000000042', 'c3c3c3c3-0000-4000-8000-000000000043',
   'c4c4c4c4-0000-4000-8000-000000000044', 'e1e1e1e1-0000-4000-8000-000000000051',
   'e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
-  'e4e4e4e4-0000-4000-8000-000000000054');
+  'e4e4e4e4-0000-4000-8000-000000000054', 'e5e5e5e5-0000-4000-8000-000000000055',
+  'e6e6e6e6-0000-4000-8000-000000000056');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

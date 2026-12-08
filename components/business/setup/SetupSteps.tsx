@@ -3,14 +3,17 @@
 // The screens of the business setup. BusinessSetup holds the answers and moves between them.
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { choiceCard, inputClass, labelClass, primaryButton, secondaryButton } from "@/components/ui";
 import type { LngLat } from "@/lib/map/engine";
+import { metresBetween, WALK_M, walkMinutes } from "@/lib/map/walk";
 import type { Place } from "@/lib/map/places";
 import {
   businessType,
   businessTypes,
+  crowdedSpots,
   dealTitle,
+  extraSpots,
   ladderSteps,
   levelIdeas,
   MAX_LEVELS,
@@ -23,6 +26,7 @@ import {
   type SetupResult,
 } from "@/lib/setup";
 import { AddressSearch } from "./AddressSearch";
+import { SpotMap } from "./SpotMap";
 
 type Update = (change: Partial<SetupDraft>) => void;
 
@@ -217,6 +221,20 @@ export function BusinessStep({
         onType={(address) => update({ address })}
         onPick={onPickPlace}
       />
+      {draft.lat !== null && draft.lng !== null && (
+        <div className="flex flex-col gap-2">
+          <span className="text-sm font-medium">Is the pin on your door?</span>
+          <SpotMap
+            door={{ lat: draft.lat, lng: draft.lng }}
+            ring={false}
+            label="Map of your door. Drag the pin, or tap the map, to move it."
+            className="h-64"
+            onTap={(at) => update({ lat: at.lat, lng: at.lng })}
+            onDoorMove={(at) => update({ lat: at.lat, lng: at.lng })}
+          />
+          <span className="text-[13px] text-muted">Drag it, or tap the map, to put it right where people walk in.</span>
+        </div>
+      )}
       <label className={labelClass}>
         What makes you special? (optional)
         <input
@@ -244,7 +262,20 @@ export function BusinessStep({
   );
 }
 
-export function DealStep({ draft, update, name }: { draft: SetupDraft; update: Update; name: string }) {
+/** An extra pin that couldn't go live: its spot already has 20 pins within 100 m. */
+export type CrowdedPin = { pin: number; at: LngLat };
+
+export function DealStep({
+  draft,
+  update,
+  name,
+  crowded,
+}: {
+  draft: SetupDraft;
+  update: Update;
+  name: string;
+  crowded: CrowdedPin | null;
+}) {
   const type = businessType(draft.type);
   const ideas = shownIdeas(draft);
   const title = dealTitle(draft);
@@ -331,22 +362,178 @@ export function DealStep({ draft, update, name }: { draft: SetupDraft; update: U
         <span className="text-sm">
           <b className="block">Place more within a 10-minute walk</b>
           <span className="text-muted">
-            More people pass them, and each one hands out the same deal. They all start at your door with the first one;
-            once you&apos;re live, move each extra pin to a nearby spot from Your drops.
+            More people pass them, and each one hands out the same deal. You place each one on the map, somewhere people
+            walk past: a corner, a park, a busy sidewalk.
           </span>
         </span>
       </label>
       {draft.spread && (
-        <Stepper
-          label="How many more?"
-          value={draft.spreadCount}
-          min={1}
-          max={SPREAD_MAX}
-          unit={
-            draft.spreadCount === 1 ? "more pin, so 2 on the map in all" : `more pins, so ${draft.spreadCount + 1} on the map in all`
-          }
-          onChange={(spreadCount) => update({ spreadCount })}
-        />
+        <>
+          <Stepper
+            label="How many more?"
+            value={draft.spreadCount}
+            min={1}
+            max={SPREAD_MAX}
+            unit={
+              draft.spreadCount === 1 ? "more pin, so 2 on the map in all" : `more pins, so ${draft.spreadCount + 1} on the map in all`
+            }
+            onChange={(spreadCount) => update({ spreadCount })}
+          />
+          {draft.lat !== null && draft.lng !== null && (
+            <PinPlacer door={{ lat: draft.lat, lng: draft.lng }} draft={draft} update={update} crowded={crowded} />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const spotKey = (at: LngLat) => `${at.lat},${at.lng}`;
+
+/** The extra welcome pins on a map around the door: tap to place the next one, drag to move. */
+function PinPlacer({
+  door,
+  draft,
+  update,
+  crowded,
+}: {
+  door: LngLat;
+  draft: SetupDraft;
+  update: Update;
+  crowded: CrowdedPin | null;
+}) {
+  const spots = extraSpots(draft);
+  const [chosen, setChosen] = useState<number | null>(null);
+
+  // Which spots are busy (20 public pins within 100 m already), asked as pins are placed.
+  // Answers are kept by spot, so pins that didn't move keep theirs while a new one is asked.
+  const key = JSON.stringify(spots);
+  const [busyAt, setBusyAt] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    let live = true;
+    const placed = JSON.parse(key) as (LngLat | null)[];
+    const timer = window.setTimeout(() => {
+      void crowdedSpots(placed).then((busy) => {
+        if (!live || busy.length !== placed.length) return;
+        setBusyAt((known) => {
+          const next = { ...known };
+          placed.forEach((at, i) => at && (next[spotKey(at)] = busy[i]));
+          return next;
+        });
+      });
+    }, 250);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [key]);
+  // A pin going live found its spot crowded, and it hasn't moved since.
+  const stuck = crowded && spots[crowded.pin - 1]?.lat === crowded.at.lat && spots[crowded.pin - 1]?.lng === crowded.at.lng;
+  const busy = spots.map((at, i) => (stuck && i === crowded.pin - 1) || (at !== null && busyAt[spotKey(at)] === true));
+  const firstBusy = busy.indexOf(true);
+
+  // The pin the next tap places: the one chosen, else the first not placed yet, else a busy one.
+  const firstOpen = spots.findIndex((at) => at === null);
+  const active =
+    chosen !== null && chosen < spots.length ? chosen : firstOpen >= 0 ? firstOpen : firstBusy >= 0 ? firstBusy : null;
+  // Back from going live with a busy pin: show the map, with that pin ready to move.
+  const panel = useRef<HTMLDivElement>(null);
+  const bounced = stuck ? crowded.pin : null;
+  useEffect(() => {
+    if (bounced === null) return;
+    const frame = window.requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "start" }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [bounced]);
+
+  function place(index: number, at: LngLat) {
+    const next = [...spots];
+    next[index] = at;
+    update({ spots: next });
+  }
+
+  const where = (at: LngLat | null) => {
+    if (!at) return "Not placed yet";
+    const metres = metresBetween(door, at);
+    if (metres < 15) return "At your door";
+    const minutes = walkMinutes(metres);
+    // "an 8-minute walk", "an 11-minute walk", "an 18-minute walk".
+    const an = minutes === 11 || minutes === 18 || String(minutes).startsWith("8") ? "an" : "a";
+    return metres > WALK_M
+      ? `Too far: about ${an} ${minutes}-minute walk. Keep it within 10.`
+      : `About ${an} ${minutes}-minute walk from your door`;
+  };
+
+  return (
+    <div ref={panel} className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-line p-3">
+      <div className="flex flex-col gap-0.5">
+        <b className="text-sm font-semibold">Place your pins</b>
+        {firstBusy >= 0 && (
+          <span role="alert" className="text-sm font-medium text-rejected">
+            Pin {firstBusy + 1}&apos;s spot already has 20 or more pins within 100 m, so it can&apos;t go there. Tap the map
+            to move it a little further away.
+          </span>
+        )}
+        <span aria-live="polite" className="text-[13px] text-muted">
+          {active !== null
+            ? `Tap the map where pin ${active + 1} should go. Drag any pin to move it.`
+            : "All placed. Drag a pin to move it, or choose one below and tap the map."}
+        </span>
+      </div>
+      <SpotMap
+        door={door}
+        spots={spots}
+        active={active}
+        flagged={busy}
+        ring
+        label="Map of a 10-minute walk around your door. Tap to place a pin, drag a pin to move it."
+        className="h-[360px]"
+        onTap={(at) => {
+          if (active === null) return;
+          place(active, at);
+          setChosen(null);
+        }}
+        onSpotMove={(index, at) => place(index, at)}
+        onSpotPick={(index) => setChosen(index)}
+      />
+      <ol className="flex flex-col gap-1.5">
+        {spots.map((at, i) => {
+          const far = (at !== null && metresBetween(door, at) > WALK_M) || busy[i];
+          return (
+            <li key={i}>
+              <button
+                type="button"
+                aria-pressed={active === i}
+                onClick={() => setChosen(i)}
+                className={`flex min-h-11 w-full items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm ${
+                  active === i ? "border-accent bg-accent-wash" : "border-line bg-surface hover:border-accent"
+                }`}
+              >
+                <span
+                  className={`flex size-7 shrink-0 items-center justify-center rounded-full text-[13px] font-bold ${
+                    far ? "bg-rejected text-on-rejected" : at ? "bg-accent text-on-accent" : "border-2 border-dashed border-line text-muted"
+                  }`}
+                >
+                  {i + 1}
+                </span>
+                <span className={far ? "text-rejected" : at ? "" : "text-muted"}>
+                  {busy[i] && at && metresBetween(door, at) <= WALK_M ? "Busy spot: 20 or more pins within 100 m" : where(at)}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      {active !== null && (
+        <button
+          type="button"
+          className={`${secondaryButton} self-start`}
+          onClick={() => {
+            place(active, door);
+            setChosen(null);
+          }}
+        >
+          Put pin {active + 1} at my door
+        </button>
       )}
     </div>
   );
@@ -574,7 +761,7 @@ export function LiveSummary({ draft }: { draft: SetupDraft }) {
     [
       "On the map",
       draft.spread
-        ? `${draft.spreadCount + 1} pins at your door: move the extra ${draft.spreadCount === 1 ? "one" : draft.spreadCount} nearby from Your drops`
+        ? `${draft.spreadCount + 1} pins: one at your door, and ${draft.spreadCount === 1 ? "one" : draft.spreadCount} more where you placed ${draft.spreadCount === 1 ? "it" : "them"} within a 10-minute walk`
         : "One pin, at your door",
     ],
     [
@@ -612,6 +799,9 @@ export function DoneScreen({
   onHome: () => void;
 }) {
   const live = result.drops.length > 0 && result.drops.every((d) => d.review === "approved");
+  // Extra pins that went on the door too (placed there, or from a setup begun before the pin map).
+  const door = result.drops[0];
+  const atDoor = result.drops.slice(1).filter((d) => d.lat === door.lat && d.lng === door.lng).length;
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-2">
@@ -627,16 +817,18 @@ export function DoneScreen({
           {live
             ? result.drops.length === 1
               ? "One pin, at your door. You can move or pause it from Your drops."
-              : `${result.drops.length} pins, all at your door for now.`
+              : `${result.drops.length} pins: one at your door, and the others where you placed them. Move or pause any of them from Your drops.`
             : "A person looks at new deals from accounts under review. You'll see it go live on your business page."}
         </p>
       </div>
-      {result.drops.length > 1 && (
+      {atDoor > 0 && (
         <div className="flex flex-col gap-2 rounded-lg bg-accent-wash px-3 py-2.5 text-sm">
-          <b className="font-semibold">Next: move your extra pins</b>
+          <b className="font-semibold">
+            {atDoor === 1 ? "One extra pin is at your door too" : `${atDoor} extra pins are at your door too`}
+          </b>
           <span>
-            Open each one in Your drops and drag it, or tap the map, to a nearby spot people walk past: a corner, a park, a
-            busy sidewalk. Keep one at your door.
+            To spread them out, open each one in Your drops and drag it, or tap the map, to a nearby spot people walk
+            past: a corner, a park, a busy sidewalk.
           </span>
           <Link href="/" className="self-start font-medium text-accent hover:underline">
             Go to Your drops

@@ -3511,8 +3511,6 @@ insert into auth.users (id, aud, role, email) values
 update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
 where id in ('e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
              'e4e4e4e4-0000-4000-8000-000000000054');
-insert into public.regulars (business_id, player_id, visits)
-values ('e1e1e1e1-0000-4000-8000-000000000051', 'e4e4e4e4-0000-4000-8000-000000000054', 1);
 select set_config('t.setup', '{"name": " Setup Games ", "adult": true, "type": "games", "priceLevel": "mid",
   "address": "1 Test Street", "lat": 64.0, "lng": -20.0, "about": "", "timeZone": "America/Chicago",
   "deal": {"title": "Free entry to your first game night", "terms": "First visit only. One per person.", "spread": 2},
@@ -3542,6 +3540,7 @@ begin
     'adult_needed');
   v_json := public.finish_business_setup(current_setting('t.setup')::jsonb);
   perform set_config('t.sw', v_json -> 'drops' -> 0 ->> 'id', false);
+  perform set_config('t.sw2', v_json -> 'drops' -> 1 ->> 'id', false);
   perform set_config('t.sctr', v_json -> 'counter' ->> 'id', false);
   insert into perm_test.results (test, passed, detail)
   values ('the setup puts the welcome deal on the map: every pin at the door, for the business to move',
@@ -3569,15 +3568,30 @@ begin
 end $$;
 reset role;
 
--- Someone who has been before finds the welcome deal: it's not for them.
+-- Someone picks up the welcome deal, then turns out to have been before: it's not for them,
+-- and the business's other welcome pins leave their map.
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"e4e4e4e4-0000-4000-8000-000000000054","role":"authenticated"}', false);
-do $$
-declare v_item text;
-begin
-  v_item := public.capture(current_setting('t.sw'), 64.0, -20.0, 5) -> 'item' ->> 'id';
+do $$ begin
+  perform set_config('t.s4item', public.capture(current_setting('t.sw'), 64.0, -20.0, 5) -> 'item' ->> 'id', false);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+insert into public.regulars (business_id, player_id, visits)
+values ('e1e1e1e1-0000-4000-8000-000000000051', 'e4e4e4e4-0000-4000-8000-000000000054', 1);
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e4e4e4e4-0000-4000-8000-000000000054","role":"authenticated"}', false);
+do $$ begin
   perform perm_test.expect('a welcome deal is for a first visit only',
-    format('select public.start_redemption(%L)', v_item), 'not_first_visit');
+    format('select public.start_redemption(%L)', current_setting('t.s4item')), 'not_first_visit');
+  insert into perm_test.results (test, passed, detail)
+  values ('a business''s welcome pins leave the map and its deal alerts for someone who has had its welcome deal or has been there',
+          not exists (select 1 from jsonb_array_elements(public.app_nearby(64.0, -20.0, 100) -> 'drops') x
+                      where x ->> 'id' in (current_setting('t.sw'), current_setting('t.sw2')))
+          and not exists (select 1 from public.deals_near(64.0, -20.0) j
+                          where j ->> 'id' in (current_setting('t.sw'), current_setting('t.sw2'))), null);
+  perform perm_test.expect('nobody picks up a second welcome deal from the same business',
+    format('select public.capture(%L, 64.0, -20.0, 5)', current_setting('t.sw2')), 'welcome_taken');
 end $$;
 reset role;
 
@@ -3602,6 +3616,17 @@ do $$ begin
   perform public.send_note('e3e3e3e3-0000-4000-8000-000000000053', '', current_setting('t.sp1')::uuid);
 end $$;
 reset role;
+
+-- The friend's pass-on is their first-visit coupon, so the welcome pins aren't for them.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e3e3e3e3-0000-4000-8000-000000000053","role":"authenticated"}', false);
+do $$ begin
+  insert into perm_test.results (test, passed, detail)
+  values ('a friend holding a pass-on doesn''t see the business''s welcome pins',
+          not exists (select 1 from jsonb_array_elements(public.app_nearby(64.0, -20.0, 100) -> 'drops') x
+                      where x ->> 'id' in (current_setting('t.sw'), current_setting('t.sw2'))), null);
+end $$;
+reset role;
 select set_config('request.jwt.claims', '', false);
 delete from public.inventory where id = current_setting('t.sp1')::uuid;
 
@@ -3611,6 +3636,31 @@ do $$ begin
   perform perm_test.expect('each friend gets one pass-on, ever, even after throwing theirs away',
     format('select public.send_note(%L, %L, %L)', 'e3e3e3e3-0000-4000-8000-000000000053', '', current_setting('t.sp2')),
     'already_has_pass_on');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- With the pass-on gone, the friend is a first-timer again: they see the welcome pins, and
+-- after throwing the welcome deal away they can pick one up again, with no more XP.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e3e3e3e3-0000-4000-8000-000000000053","role":"authenticated"}', false);
+do $$
+declare v_first jsonb; v_second jsonb; v_seen boolean; v_alert boolean; v_back boolean;
+begin
+  v_seen := exists (select 1 from jsonb_array_elements(public.app_nearby(64.0, -20.0, 100) -> 'drops') x
+                    where x ->> 'id' = current_setting('t.sw'));
+  v_alert := exists (select 1 from public.deals_near(64.0, -20.0) j where j ->> 'id' = current_setting('t.sw'));
+  v_first := public.capture(current_setting('t.sw'), 64.0, -20.0, 5);
+  perform public.discard_item((v_first -> 'item' ->> 'id')::uuid);
+  v_back := exists (select 1 from jsonb_array_elements(public.app_nearby(64.0, -20.0, 100) -> 'drops') x
+                    where x ->> 'id' = current_setting('t.sw2'));
+  v_second := public.capture(current_setting('t.sw2'), 64.0, -20.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('a first-timer who throws the welcome deal away can pick one up again, with no more XP',
+          v_seen and v_alert and (v_first ->> 'xp')::int > 0 and v_back
+          and v_second -> 'item' ->> 'id' is not null and (v_second ->> 'xp')::int = 0,
+          jsonb_build_object('seen', v_seen, 'alert', v_alert, 'first', v_first ->> 'xp', 'back', v_back,
+                             'second', v_second ->> 'xp')::text);
 end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
@@ -3681,7 +3731,7 @@ select set_config('request.jwt.claims', '', false);
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 396, count(*)::text || ' of 396'
+select 'every test recorded a result', count(*) = 400, count(*)::text || ' of 400'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================

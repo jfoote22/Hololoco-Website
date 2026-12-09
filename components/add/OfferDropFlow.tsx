@@ -60,6 +60,8 @@ type Flow = {
   /** How many people can collect in all, shared between the pins. */
   total: number;
   inQuests: boolean;
+  /** Rare and epic offers only: shown only to explorers who scan for secrets. */
+  secret?: boolean;
 };
 
 const KEY = "hl-offer-flow";
@@ -240,6 +242,7 @@ export function OfferDropFlow({ business, preset }: { business: MyBusiness; pres
         perPerson: offer.perPerson,
         rarity: offer.rarity,
         inQuests: quests,
+        secret: !!flow.secret && (offer.rarity === "rare" || offer.rarity === "epic"),
         kind: "deal",
         category: businessCategory(business.type),
         tradeable: offer.tradeable,
@@ -552,7 +555,7 @@ export function OfferDropFlow({ business, preset }: { business: MyBusiness; pres
           </div>
           {offer.rarity === "epic" ? (
             <p className="text-sm text-muted">
-              Epic offers aren&apos;t part of quests yet, so there&apos;s nothing to choose here.
+              Epic offers aren&apos;t part of quests yet.
             </p>
           ) : (
             <label className={choiceCard}>
@@ -569,6 +572,24 @@ export function OfferDropFlow({ business, preset }: { business: MyBusiness; pres
                     ? "As a prize: people who finish a quest nearby end at your door. "
                     : "As a stop: people on a quest nearby come by to collect it on their way. "}
                   You can take it out at any time.
+                </span>
+              </span>
+            </label>
+          )}
+          {(offer.rarity === "rare" || offer.rarity === "epic") && (
+            <label className={choiceCard}>
+              <input
+                type="checkbox"
+                checked={!!flow.secret}
+                onChange={(e) => update({ secret: e.target.checked })}
+                className="mt-1 size-4 accent-accent"
+              />
+              <span className="text-sm">
+                <b className="block">Keep it secret</b>
+                <span className="text-muted">
+                  It won&apos;t show on the map. Explorers find it with a Secret sight or Deep scan, or by standing right
+                  at it{offer.rarity === "rare" ? ", and people on a quest see it once they reach it as the prize" : ""}.
+                  It stays off the website&apos;s map and deal alerts.
                 </span>
               </span>
             </label>
@@ -601,6 +622,9 @@ export function OfferDropFlow({ business, preset }: { business: MyBusiness; pres
                         : "Yes, as a stop"
                       : "No",
                 ],
+                ...(offer.rarity === "rare" || offer.rarity === "epic"
+                  ? [["Secret", flow.secret ? "Yes: only explorers who scan for it, or stand at it" : "No, it shows on the map"]]
+                  : []),
               ] as [string, string][]
             ).map(([label, value]) => (
               <div key={label} className="contents">

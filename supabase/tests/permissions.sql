@@ -3329,6 +3329,29 @@ end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
 
+-- A test business's wait in minutes, set by hand, takes the place of its wait in hours.
+do $$
+declare v_item public.inventory; v_last timestamptz;
+begin
+  select * into v_item from public.inventory i where i.id = current_setting('t.l2')::uuid;
+  select g.last_at into v_last from public.regulars g where g.business_id = v_item.business_id and g.player_id = v_item.owner_id;
+  update public.ladders l set wait_minutes = 1 where l.business_id = v_item.business_id;
+  insert into perm_test.results (test, passed, detail)
+  values ('a 1-minute test wait still holds the next coupon straight after a visit',
+          private.redeem_problem(v_item) = 'too_soon', private.redeem_problem(v_item));
+  update public.regulars g set last_at = now() - interval '2 minutes'
+  where g.business_id = v_item.business_id and g.player_id = v_item.owner_id;
+  insert into perm_test.results (test, passed, detail)
+  values ('a 1-minute test wait lets the next coupon through a minute later',
+          private.redeem_problem(v_item) is null, private.redeem_problem(v_item));
+  update public.ladders l set wait_minutes = null where l.business_id = v_item.business_id;
+  insert into perm_test.results (test, passed, detail)
+  values ('without a test wait, the wait in hours applies again',
+          private.redeem_problem(v_item) = 'too_soon', private.redeem_problem(v_item));
+  update public.regulars g set last_at = v_last
+  where g.business_id = v_item.business_id and g.player_id = v_item.owner_id;
+end $$;
+
 select private.befriend('c2c2c2c2-0000-4000-8000-000000000042', 'c3c3c3c3-0000-4000-8000-000000000043');
 select private.befriend('c2c2c2c2-0000-4000-8000-000000000042', 'c4c4c4c4-0000-4000-8000-000000000044');
 select private.befriend('c3c3c3c3-0000-4000-8000-000000000043', 'c4c4c4c4-0000-4000-8000-000000000044');
@@ -4047,10 +4070,285 @@ end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
 
+-- ===== Explore and scans ===================================================
+-- An explorer 15 km from Setup Games' offers out in the city: a plain deal, a secret rare
+-- one and one that opens in two hours, all around 64.1, -20.1.
+insert into auth.users (id, aud, role, email) values
+  ('e9e9e9e9-0000-4000-8000-000000000059', 'authenticated', 'authenticated', 'explorer@example.invalid');
+update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
+where id = 'e9e9e9e9-0000-4000-8000-000000000059';
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$
+declare v_free jsonb; v_pins jsonb;
+begin
+  v_pins := public.save_offer_pins(current_setting('t.odrop')::jsonb, '[{"lat": 64.1, "lng": -20.1}]');
+  perform set_config('t.xdeal', v_pins -> 0 ->> 'id', false);
+  v_free := public.save_offer('{"savings": "A free board game night", "dealKind": "free"}');
+  v_pins := public.save_offer_pins(jsonb_set(current_setting('t.odrop')::jsonb, '{offer,secret}', 'true'),
+                                   '[{"lat": 64.1003, "lng": -20.1}]', (v_free ->> 'id')::uuid);
+  perform set_config('t.xsecret', v_pins -> 0 ->> 'id', false);
+  v_pins := public.save_offer_pins(jsonb_set(current_setting('t.odrop')::jsonb, '{offer,secret}', 'true'),
+                                   '[{"lat": 64.1, "lng": -20.1006}]');
+  perform set_config('t.xnotsecret', v_pins -> 0 ->> 'id', false);
+  v_pins := public.save_offer_pins(jsonb_set(current_setting('t.odrop')::jsonb, '{timing}', jsonb_build_object(
+              'kind', 'once',
+              'start', to_char((now() + interval '2 hours') at time zone 'America/Chicago', 'YYYY-MM-DD"T"HH24:MI'),
+              'end', to_char((now() + interval '5 hours') at time zone 'America/Chicago', 'YYYY-MM-DD"T"HH24:MI'))),
+            '[{"lat": 64.1006, "lng": -20.1}]');
+  perform set_config('t.xsoon', v_pins -> 0 ->> 'id', false);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'only a rare or epic offer can be secret', bool_and(o.secret = (o.drop_id = current_setting('t.xsecret'))),
+       string_agg(o.drop_id || ':' || o.secret || ':' || o.rarity, ', ')
+from public.offers o where o.drop_id in (current_setting('t.xsecret'), current_setting('t.xnotsecret'), current_setting('t.xdeal'));
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_again jsonb; v_daily jsonb;
+begin
+  v_json := public.app_explore('America/Chicago');
+  v_again := public.app_explore('America/Chicago');
+  v_daily := v_json -> 'scans' -> 0;
+  perform set_config('t.xdaily', v_daily ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('the free daily scan comes once a day: a common 500 m Deal scan that runs out at midnight and can''t be given',
+          jsonb_array_length(v_json -> 'scans') = 1 and jsonb_array_length(v_again -> 'scans') = 1
+          and v_daily ->> 'kind' = 'scan' and v_daily ->> 'rarity' = 'common' and v_daily ->> 'source' = 'daily'
+          and v_daily -> 'scan' ->> 'kind' = 'deal' and (v_daily -> 'scan' ->> 'sizeM')::int = 500
+          and not (v_daily ->> 'tradeable')::boolean and v_daily ->> 'expiresAt' is not null
+          and v_daily ->> 'shelf' = 'scans' and (v_json -> 'player' ->> 'bagUsed')::int = 1, v_json::text);
+  perform perm_test.expect('the free daily scan can''t be left on the map for someone else',
+    format('select public.drop_item(%L::uuid, 64.0, -20.3)', v_daily ->> 'id'), 'not_tradeable');
+  v_json := public.app_nearby(64.0, -20.3, 300);
+  insert into perm_test.results (test, passed, detail)
+  values ('without a scan, deals across the city aren''t sent',
+          jsonb_array_length(v_json -> 'scanned') = 0 and jsonb_array_length(v_json -> 'upcoming') = 0
+          and jsonb_array_length(v_json -> 'scans') = 0, (v_json -> 'scanned')::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- Scans the explorer earned.
+select set_config('t.xs_deal', (private.grant_scan('e9e9e9e9-0000-4000-8000-000000000059', 'deal', 4000, 15, 'level')).id::text, false);
+select set_config('t.xs_fore', (private.grant_scan('e9e9e9e9-0000-4000-8000-000000000059', 'fore', 1500, 15, 'quest')).id::text, false);
+select set_config('t.xs_secret', (private.grant_scan('e9e9e9e9-0000-4000-8000-000000000059', 'secret', 500, 15, 'streak')).id::text, false);
+select set_config('t.xs_far', (private.grant_scan('e9e9e9e9-0000-4000-8000-000000000059', 'deal', 500, 5, 'visit')).id::text, false);
+insert into perm_test.results (test, passed, detail)
+select 'a scan''s class follows its size and length, and it takes a bag space',
+       (select string_agg(i.rarity, ',' order by i.created_at) from public.inventory i
+        where i.id in (current_setting('t.xs_deal')::uuid, current_setting('t.xs_fore')::uuid,
+                       current_setting('t.xs_secret')::uuid, current_setting('t.xs_far')::uuid)) = 'rare,uncommon,rare,common'
+       and private.bag_used('e9e9e9e9-0000-4000-8000-000000000059') = 5
+       and private.scan_rarity('deep', 500, 5) = 'epic' and not private.scan_ok('secret', 1500, 15),
+       private.bag_used('e9e9e9e9-0000-4000-8000-000000000059')::text;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_near jsonb;
+begin
+  perform perm_test.expect('Secret sight only works around you',
+    format('select public.use_scan(%L::uuid, 64.0, -20.3, 64.1, -20.1)', current_setting('t.xs_secret')), 'around_you_only');
+  perform perm_test.expect('a scan reaches across the city, not across the country',
+    format('select public.use_scan(%L::uuid, 64.0, -20.3, 65.0, -20.3)', current_setting('t.xs_far')), 'scan_too_far');
+  perform perm_test.expect('only a scan can be used as one',
+    format('select public.use_scan(%L::uuid, 64.0, -20.3)', current_setting('t.epicitem')), 'item_not_found');
+
+  v_json := public.use_scan(current_setting('t.xs_deal')::uuid, 64.0, -20.3, 64.1, -20.1);
+  v_near := public.app_nearby(64.0, -20.3, 300);
+  insert into perm_test.results (test, passed, detail)
+  values ('a Deal scan over there shows the deals in its ring, but not a secret one',
+          not (v_json ->> 'aroundYou')::boolean and (v_json ->> 'radiusM')::int = 4000 and (v_json ->> 'deals')::int >= 1
+          and exists (select 1 from jsonb_array_elements(v_near -> 'scanned') x where x ->> 'id' = current_setting('t.xdeal'))
+          and not exists (select 1 from jsonb_array_elements(v_near -> 'scanned') x where x ->> 'id' = current_setting('t.xsecret'))
+          and jsonb_array_length(v_near -> 'scans') = 1
+          and (v_near -> 'player' ->> 'bagUsed')::int = 4, v_json::text || (v_near -> 'scanned')::text);
+
+  v_json := public.use_scan(current_setting('t.xs_fore')::uuid, 64.0, -20.3, 64.1, -20.1);
+  v_near := public.app_nearby(64.0, -20.3, 300);
+  insert into perm_test.results (test, passed, detail)
+  values ('a Foresight scan shows a deal that opens in the next 24 hours, and when',
+          exists (select 1 from jsonb_array_elements(v_near -> 'upcoming') x
+                  where x ->> 'id' = current_setting('t.xsoon') and (x ->> 'opensAt')::timestamptz > now())
+          and (v_json ->> 'upcoming')::int >= 1, (v_near -> 'upcoming')::text);
+
+  v_near := public.app_nearby(64.1, -20.0959, 300);
+  insert into perm_test.results (test, passed, detail)
+  values ('a secret offer in sight but not in reach stays hidden',
+          not exists (select 1 from jsonb_array_elements(v_near -> 'drops') x where x ->> 'id' = current_setting('t.xsecret')),
+          (v_near -> 'drops')::text);
+  v_near := public.app_nearby(64.1, -20.1, 300);
+  insert into perm_test.results (test, passed, detail)
+  values ('a secret offer shows to someone standing at it, scan or not',
+          exists (select 1 from jsonb_array_elements(v_near -> 'drops') x
+                  where x ->> 'id' = current_setting('t.xsecret') and (x -> 'offer' ->> 'secret')::boolean),
+          (v_near -> 'drops')::text);
+  v_json := public.use_scan(current_setting('t.xs_secret')::uuid, 64.1, -20.0959);
+  v_near := public.app_nearby(64.1, -20.0959, 300);
+  insert into perm_test.results (test, passed, detail)
+  values ('Secret sight around you shows a secret offer within 500 m',
+          (v_json ->> 'aroundYou')::boolean and (v_json ->> 'secrets')::int = 1
+          and exists (select 1 from jsonb_array_elements(v_near -> 'drops') x where x ->> 'id' = current_setting('t.xsecret')),
+          v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+update perm_test.results set passed = passed and (select i.status from public.inventory i where i.id = current_setting('t.xs_deal')::uuid) = 'used'
+where test = 'a Deal scan over there shows the deals in its ring, but not a secret one';
+
+insert into perm_test.results (test, passed, detail)
+select 'a secret offer stays off the public map, search, links and deal alerts',
+       not exists (select 1 from public.public_drops_in_bounds(-20.2, 64.0, -20.0, 64.2) j where j ->> 'id' = current_setting('t.xsecret'))
+       and exists (select 1 from public.public_drops_in_bounds(-20.2, 64.0, -20.0, 64.2) j where j ->> 'id' = current_setting('t.xdeal'))
+       and public.public_drop(current_setting('t.xsecret')) is null
+       and not exists (select 1 from public.deals_near(64.1, -20.1) j where j ->> 'id' = current_setting('t.xsecret')),
+       null;
+
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+select perm_test.expect('a player''s quest can''t include someone''s secret offer',
+  format('insert into public.player_quest_stops (quest_id, position, drop_id) values (%L, 6, %L)',
+         current_setting('t.pquest'), current_setting('t.xsecret')), 'secret_stop');
+select set_config('request.jwt.claims', '', false);
+
+-- Watch eyes, the streak, level-ups and scans waiting for room.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+do $$
+declare v_eye jsonb;
+begin
+  v_eye := public.place_eye(64.105, -20.1);
+  perform set_config('t.xeye', v_eye ->> 'id', false);
+  perform public.place_eye(64.0, -20.31);
+  perform public.place_eye(64.0, -20.32);
+  insert into perm_test.results (test, passed, detail)
+  values ('a new eye starts closed', not (v_eye ->> 'open')::boolean, v_eye::text);
+  perform perm_test.expect('three eyes at a time', 'select public.place_eye(64.0, -20.33)', 'limit_eyes');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+select set_config('t.xnew', (public.save_offer_pins(current_setting('t.odrop')::jsonb, '[{"lat": 64.1051, "lng": -20.1}]')) -> 0 ->> 'id', false);
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.app_explore('America/Chicago');
+  insert into perm_test.results (test, passed, detail)
+  values ('an eye opens when a deal appears within 50 m of it, and only its owner sees it',
+          exists (select 1 from jsonb_array_elements(v_json -> 'eyes') x
+                  where x ->> 'id' = current_setting('t.xeye') and (x ->> 'open')::boolean)
+          and (v_json ->> 'eyesLeft')::int = 0, (v_json -> 'eyes')::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+update public.player_stats set streak_day = (now() at time zone 'America/Chicago')::date - 1, streak_days = 2
+where user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+select private.bump_streak('e9e9e9e9-0000-4000-8000-000000000059');
+select private.bump_streak('e9e9e9e9-0000-4000-8000-000000000059');
+update public.player_stats set streak_day = (now() at time zone 'America/Chicago')::date - 2
+where user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+select private.bump_streak('e9e9e9e9-0000-4000-8000-000000000059');
+insert into perm_test.results (test, passed, detail)
+select 'a streak counts days in a row, once a day, forgives one missed day, and day 3 earns a scan',
+       s.streak_days = 4 and s.streak_grace_at = (now() at time zone 'America/Chicago')::date
+       and (select count(*) from private.scans_owed o where o.user_id = s.user_id and o.source = 'streak') = 1,
+       s.streak_days::text
+from public.player_stats s where s.user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+update public.player_stats set streak_day = (now() at time zone 'America/Chicago')::date - 2
+where user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+select private.bump_streak('e9e9e9e9-0000-4000-8000-000000000059');
+insert into perm_test.results (test, passed, detail)
+select 'a second missed day in a week starts the streak again', s.streak_days = 1 and s.streak_best = 4, s.streak_days::text
+from public.player_stats s where s.user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+
+select private.award('e9e9e9e9-0000-4000-8000-000000000059', 100, 0, 'capture');
+insert into perm_test.results (test, passed, detail)
+select 'a level-up earns a scan, which waits until the player takes it',
+       exists (select 1 from private.scans_owed o where o.user_id = 'e9e9e9e9-0000-4000-8000-000000000059'
+               and o.source = 'level' and o.kind = 'deal' and o.size_m = 1500),
+       null;
+
+update public.player_stats set bag_slots = 3 where user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_owed integer;
+begin
+  v_owed := jsonb_array_length(public.app_explore(null) -> 'owed');
+  v_json := public.claim_scans();
+  insert into perm_test.results (test, passed, detail)
+  values ('waiting scans go into the bag while there''s room, and the rest keep waiting',
+          v_owed = 2 and (v_json ->> 'bagFull')::boolean and jsonb_array_length(v_json -> 'owed') = 1
+          and (v_json -> 'player' ->> 'bagUsed')::int = 3, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- Tomorrow, with a full bag: the free scan waits; and yesterday's is gone.
+update public.inventory set expires_at = now() - interval '1 minute' where id = current_setting('t.xdaily')::uuid;
+update public.player_stats set daily_scan_day = daily_scan_day - 1, bag_slots = 2
+where user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.app_explore(null);
+  insert into perm_test.results (test, passed, detail)
+  values ('yesterday''s free scan is gone, and today''s waits while the bag is full',
+          (v_json ->> 'dailyWaiting')::boolean
+          and not exists (select 1 from jsonb_array_elements(v_json -> 'scans') x where x ->> 'id' = current_setting('t.xdaily'))
+          and not exists (select 1 from public.my_inventory() j where j ->> 'id' = current_setting('t.xdaily')), v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+update public.player_stats set bag_slots = 10 where user_id = 'e9e9e9e9-0000-4000-8000-000000000059';
+
+-- A scan pickup: staff make a drop give a scan; collecting it puts the scan in the bag.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"eeeeeeee-0000-4000-8000-000000000005","role":"authenticated"}', false);
+do $$
+declare v_id text;
+begin
+  v_id := public.save_drop(jsonb_set(jsonb_set(current_setting('t.drop')::jsonb, '{placement,lat}', '64.2'), '{placement,lng}', '-20.2'));
+  perform set_config('t.xpick', v_id, false);
+  perform public.set_scan_pickup(v_id, 'fore', 4000, 60);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '{"sub":"e9e9e9e9-0000-4000-8000-000000000059","role":"authenticated"}', false);
+set role authenticated;
+do $$
+declare v_json jsonb;
+begin
+  perform perm_test.expect('only staff make scan pickups',
+    format('select public.set_scan_pickup(%L, %L, 500, 5)', current_setting('t.xpick'), 'deal'), 'staff_only');
+  v_json := public.capture(current_setting('t.xpick'), 64.2, -20.2, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('collecting a scan pickup puts its scan in the bag',
+          v_json -> 'item' ->> 'kind' = 'scan' and v_json -> 'item' ->> 'rarity' = 'rare'
+          and v_json -> 'item' -> 'scan' ->> 'kind' = 'fore' and (v_json -> 'item' ->> 'tradeable')::boolean, v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 433, count(*)::text || ' of 433'
+select 'every test recorded a result', count(*) = 461, count(*)::text || ' of 461'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -4073,7 +4371,7 @@ delete from auth.users where id in (
   'e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
   'e4e4e4e4-0000-4000-8000-000000000054', 'e5e5e5e5-0000-4000-8000-000000000055',
   'e6e6e6e6-0000-4000-8000-000000000056', 'e7e7e7e7-0000-4000-8000-000000000057',
-  'e8e8e8e8-0000-4000-8000-000000000058');
+  'e8e8e8e8-0000-4000-8000-000000000058', 'e9e9e9e9-0000-4000-8000-000000000059');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

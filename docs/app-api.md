@@ -430,3 +430,39 @@ place that check measures from. With it off they play exactly like everyone.
 Players with a profile name and age check can post messages from the app with
 the website's `save_drop(payload)` (see `lib/drops/types.ts`, `DropInput`).
 Their plan's limits apply, as on the website.
+
+## Explore and scans
+
+The middle button is Explore: a mode for finding deals with scans (migration
+`20261209215012_explore_scans`).
+
+- **Scans are bag items** (`kind` `scan`, shelf `scans`, one of the bag's spaces).
+  The item has `scan: {kind, sizeM, minutes}` (kind `deal`, `fore`, `secret` or
+  `deep`; size 500, 1500 or 4000 m, and only 500 for secret and deep; 5, 15 or 60
+  minutes) and `expiresAt` (only today's free scan). Bigger and longer is rarer:
+  deep is epic; secret, 4 km or 60 min rare; 1.5 km or 15 min uncommon.
+- `app_explore(time_zone)`: hands out today's free scan once a day (common Deal
+  500 m 5 min, not giftable, gone at the player's midnight; `dailyWaiting` when the
+  bag is full), then returns `scans`, `active`, `eyes`, `eyesLeft`, `owed` (earned
+  scans waiting), `streak {days, best, today}` and `player`.
+- `claim_scans(owed_ids = null)`: takes waiting scans into the bag while there's
+  room (`bagFull` when some had to stay). Streaks, level-ups, finished quests,
+  hunts and events, and ladder visits earn scans; they wait here so a reward never
+  fills the bag by itself.
+- `use_scan(item_id, lat, lng, at_lat, at_lng, accuracy_m, mock)`: `lat`/`lng` is
+  the player, `at_*` the ring's middle. Within max(size, sight) of the player it's
+  around you and snaps to the player; Secret sight and Deep only work there
+  (`around_you_only`); at most 50 km away (`scan_too_far`) and 5 at once
+  (`limit_scans`). Returns the scan and counts `deals`, `upcoming`, `secrets`.
+- `app_nearby` adds `scans` (running), `scanned` (offers beyond sight inside your
+  Deal or Deep scans, and secret ones inside Secret sight), `upcoming` (offers that
+  open in the next 24 hours inside Foresight or Deep scans, with `opensAt`) and
+  `eyes`. A secret offer within 70 m shows without a scan, and can be captured.
+- `app_businesses(west, south, east, north)`: storefronts (set-up businesses) for
+  the map, without their deals.
+- `place_eye(lat, lng)` / `remove_eye(eye_id)`: Watch eyes, three at a time, a week
+  each, private. `open` once a deal appears or opens within 50 m after placing.
+- Offers have `secret` (rare and epic only, set from the offer flow). Drops have
+  `scanPickup` when collecting them gives a scan (staff set these with
+  `set_scan_pickup(drop_id, kind, size_m, minutes)`).
+- `player_json` has `streakDays`.

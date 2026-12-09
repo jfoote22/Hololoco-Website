@@ -96,6 +96,8 @@ export type Offer = {
   rarity: Rarity;
   /** The business lets Hololoco link it into quests with other businesses nearby. */
   inQuests: boolean;
+  /** Secret (rare and epic only): shown only to explorers with a Secret sight or Deep scan, people standing at it, or on a quest that reached it. */
+  secret?: boolean;
   kind: OfferKind;
   /** What kind of business it's from (lib/drops/categories.ts). Quests of one category get a theme. */
   category: string;
@@ -225,6 +227,8 @@ export type OfferInput = {
   perPerson: number;
   rarity: Rarity;
   inQuests: boolean;
+  /** Keep it secret (rare and epic only; the database ignores it otherwise). */
+  secret?: boolean;
   kind: OfferKind;
   category: string;
   tradeable: boolean;

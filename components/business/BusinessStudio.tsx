@@ -1,7 +1,7 @@
 "use client";
 
-// Your business: the weekly count, coupons redeemed at the counter today, counter cards,
-// the first-timer ladder, and the weekly email. Needs a plan with offers. A business that
+// Your business: its saved offers, the weekly count, coupons redeemed at the counter today,
+// counter cards, the first-timer ladder, and the weekly email. Needs a plan with offers. A business that
 // hasn't put a deal on the map yet starts with the business setup instead.
 
 import Link from "next/link";
@@ -17,6 +17,7 @@ import { myBusiness, type MyBusiness } from "@/lib/setup";
 import { CounterCards } from "./CounterCards";
 import { LadderForm } from "./LadderForm";
 import { LiveRedemptions } from "./LiveRedemptions";
+import { SavedOffers } from "./SavedOffers";
 import { WeekCount } from "./WeekCount";
 import { BusinessSetup } from "./setup/BusinessSetup";
 
@@ -76,7 +77,7 @@ export function BusinessStudio() {
       {userId && plan && allowed(plan).offers && (
         <div className="flex flex-wrap gap-2">
           <Link href="/add" className={primaryButton}>
-            <span aria-hidden="true">+</span> Create a new offer
+            <span aria-hidden="true">+</span> Put an offer on the map
           </Link>
           <Link href="/" className={secondaryButton}>
             Your drops
@@ -109,6 +110,12 @@ export function BusinessStudio() {
                 Start the setup
               </button>
             </div>
+          )}
+          {business?.setupDone && (
+            <>
+              <SavedOffers type={business.type} businessName={name} />
+              <div className="border-t border-line" />
+            </>
           )}
           <WeekCount refresh={refresh} />
           <div className="border-t border-line" />

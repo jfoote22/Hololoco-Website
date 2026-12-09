@@ -106,6 +106,13 @@ export function timingText(timing: Timing): string | null {
       return null;
     case "weekly":
       return timing.blocks.map(blockText).join("; ");
+    case "popup": {
+      const each = `${timing.minutes} minutes`;
+      if (timing.times?.length)
+        return `${daysText(timing.blocks.flatMap((b) => b.days))}, for ${each} at ${timing.times.map(clockText).join(", ")}`;
+      const often = timing.count === 1 ? "Once a day" : `${timing.count} times a day`;
+      return `${often} for ${each}, at random: ${timing.blocks.map(blockText).join("; ")}`;
+    }
     case "once": {
       const start = localDateTime(timing.start);
       const end = localDateTime(timing.end);

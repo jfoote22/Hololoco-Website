@@ -12,10 +12,11 @@ import { useMap } from "@/components/map/MapProvider";
 import { SheetHeight } from "@/components/map/SheetHeight";
 import { SearchBox } from "@/components/SearchBox";
 import { choiceCard, inputClass, labelClass, primaryButton, secondaryButton, textButton } from "@/components/ui";
-import { categories, offerKinds } from "@/lib/drops/categories";
+import { categories } from "@/lib/drops/categories";
 import { limits } from "@/lib/drops/limits";
 import { listMyDrops, saveDrop } from "@/lib/drops/mine";
 import { allowed, getMyPlan, type Allowed } from "@/lib/plans";
+import { myBusiness, type MyBusiness } from "@/lib/setup";
 import { library, libraryObject } from "@/lib/library/objects";
 import { forgetUpload } from "@/lib/upload/store";
 import type { DropType, MyDrop } from "@/lib/drops/types";
@@ -35,6 +36,7 @@ import {
   type Step,
 } from "./draft";
 import { LookPicker } from "./LookPicker";
+import { OfferDropFlow } from "./OfferDropFlow";
 import { PublishBox, type Published } from "./PublishBox";
 import { useUploadPreview, type UploadPreview } from "./useUploadPreview";
 import { WhenStep } from "./WhenStep";
@@ -50,27 +52,75 @@ const TYPES: { type: DropType; name: string; line: string }[] = [
 
 const subscribeToNothing = () => () => {};
 
-/** Reads ?edit=<id> (or ?collection=<id> for a new item in a collection); a different drop gets a fresh flow. */
+/**
+ * Reads ?edit=<id> (or ?collection=<id> for a new item in a collection); a different drop gets
+ * a fresh flow. A business account putting something new on the map gets the offer flow
+ * (?offer=<saved offer id> starts it with that offer); everyone else, and every edit, this one.
+ */
 export function AddFlowRoute() {
   const params = useSearchParams();
+  const session = useSession();
   const editId = params.get("edit");
   const collectionId = editId ? null : params.get("collection");
   const trailId = editId || collectionId ? null : params.get("trail");
+  const userId = session.status === "signed-in" ? session.user.id : null;
+  // Whose account this is: a business gets offers only. Undefined while it's being read.
+  const [business, setBusiness] = useState<{ userId: string; value: MyBusiness | null } | undefined>(undefined);
+  useEffect(() => {
+    if (!userId) return;
+    let live = true;
+    void myBusiness().then((value) => live && setBusiness({ userId, value }));
+    return () => {
+      live = false;
+    };
+  }, [userId]);
   // The draft is in this browser's storage, which the server can't see. Drawing the
   // flow only once the page runs here keeps the two from disagreeing about the step.
   const inBrowser = useSyncExternalStore(subscribeToNothing, () => true, () => false);
-  if (!inBrowser) return <p className="text-sm text-muted">Loading…</p>;
+  const mine = userId && business?.userId === userId ? business.value : undefined;
+  if (!inBrowser || session.status === "loading" || (userId && mine === undefined))
+    return <p className="text-sm text-muted">Loading…</p>;
+  const isBusiness = mine?.kind === "business";
+  if (isBusiness && !editId && !collectionId && !trailId) {
+    if (mine.setupDone && mine.lat !== null && mine.lng !== null)
+      return <OfferDropFlow business={mine} preset={params.get("offer")} />;
+    return (
+      <>
+        <SheetHeight size="half" />
+        <h1 className="text-[22px] font-bold">Put an offer on the map</h1>
+        <p className="text-sm">
+          First, set up your business: your welcome deal, the rewards that bring people back, and your counter card. It
+          takes about 3 minutes.
+        </p>
+        <Link href="/business" className={`${primaryButton} self-start`}>
+          Set up my business
+        </Link>
+      </>
+    );
+  }
   return (
     <AddFlow
       key={editId ?? (collectionId ? `collection-${collectionId}` : trailId ? `trail-${trailId}` : "new")}
       editId={editId}
       collectionId={collectionId}
       trailId={trailId}
+      offersOnly={isBusiness}
     />
   );
 }
 
-function AddFlow({ editId, collectionId, trailId }: { editId: string | null; collectionId: string | null; trailId: string | null }) {
+function AddFlow({
+  editId,
+  collectionId,
+  trailId,
+  offersOnly,
+}: {
+  editId: string | null;
+  collectionId: string | null;
+  trailId: string | null;
+  /** A business account: it adds offers only, so the kinds of drop aren't offered. */
+  offersOnly: boolean;
+}) {
   const router = useRouter();
   const session = useSession();
   const { engine, status, setDraft: setDraftPin, reload } = useMap();
@@ -317,7 +367,9 @@ function AddFlow({ editId, collectionId, trailId }: { editId: string | null; col
         </div>
       )}
 
-      {draft.step === 1 && <WhatStep draft={draft} update={update} preview={preview} can={can} />}
+      {draft.step === 1 && (
+        <WhatStep draft={draft} update={update} preview={preview} can={can} offersOnly={offersOnly && draft.type === "offer"} />
+      )}
       {draft.step === 2 && (
         <WhereStep draft={draft} update={update} mapReady={status === "ready"} mapUnavailable={status === "unavailable"} />
       )}
@@ -370,46 +422,54 @@ function AddFlow({ editId, collectionId, trailId }: { editId: string | null; col
 
 type StepProps = { draft: Draft; update: (change: Partial<Draft>) => void };
 
-function WhatStep({ draft, update, preview, can }: StepProps & { preview: UploadPreview | null; can: Allowed }) {
+function WhatStep({
+  draft,
+  update,
+  preview,
+  can,
+  offersOnly,
+}: StepProps & { preview: UploadPreview | null; can: Allowed; offersOnly: boolean }) {
   const titleLeft = limits.titleMaxChars - draft.title.length;
   const descriptionLeft = limits.descriptionMaxChars - draft.description.length;
   // An offer being edited stays editable even if the plan has changed since.
   const offerLocked = !can.offers && !(draft.editing && draft.type === "offer");
   return (
     <div className="flex flex-col gap-4">
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-semibold">What is it?</legend>
-        {TYPES.map(({ type, name, line }) => (
-          <label key={type} className={`${choiceCard} ${type === "offer" && offerLocked ? "cursor-default opacity-70" : ""}`}>
-            <input
-              type="radio"
-              name="type"
-              checked={draft.type === type}
-              disabled={type === "offer" && offerLocked}
-              onChange={() =>
-                update({
-                  type,
-                  // A speech bubble suits a message, unless they already chose something else.
-                  objectId: type === "message" && draft.objectId === library[0]?.id ? "note" : draft.objectId,
-                })
-              }
-              className="mt-1 accent-accent"
-            />
-            <span className="text-sm">
-              <b className="block">{name}</b>
-              <span className="text-muted">{line}</span>
-              {type === "offer" && offerLocked && (
-                <span className="mt-1 block text-[13px]">
-                  Offers come with the Business plan.{" "}
-                  <Link href="/plan" className="font-medium text-accent hover:underline">
-                    See plans
-                  </Link>
-                </span>
-              )}
-            </span>
-          </label>
-        ))}
-      </fieldset>
+      {!offersOnly && (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-2 text-sm font-semibold">What is it?</legend>
+          {TYPES.map(({ type, name, line }) => (
+            <label key={type} className={`${choiceCard} ${type === "offer" && offerLocked ? "cursor-default opacity-70" : ""}`}>
+              <input
+                type="radio"
+                name="type"
+                checked={draft.type === type}
+                disabled={type === "offer" && offerLocked}
+                onChange={() =>
+                  update({
+                    type,
+                    // A speech bubble suits a message, unless they already chose something else.
+                    objectId: type === "message" && draft.objectId === library[0]?.id ? "note" : draft.objectId,
+                  })
+                }
+                className="mt-1 accent-accent"
+              />
+              <span className="text-sm">
+                <b className="block">{name}</b>
+                <span className="text-muted">{line}</span>
+                {type === "offer" && offerLocked && (
+                  <span className="mt-1 block text-[13px]">
+                    Offers come with the Business plan.{" "}
+                    <Link href="/plan" className="font-medium text-accent hover:underline">
+                      See plans
+                    </Link>
+                  </span>
+                )}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       {draft.type === "offer" && <OfferFields offer={draft.offer} update={(offer) => update({ offer: { ...draft.offer, ...offer } })} />}
 
@@ -460,22 +520,6 @@ function OfferFields({ offer, update }: { offer: DraftOffer; update: (change: Pa
   const whole = (value: string) => (value === "" ? 0 : Math.floor(Number(value)));
   return (
     <div className="flex flex-col gap-4 rounded-lg border border-line p-3">
-      <label className={labelClass}>
-        Kind of offer
-        <select
-          value={offer.kind}
-          onChange={(event) => update({ kind: event.target.value as DraftOffer["kind"] })}
-          className={inputClass}
-        >
-          {offerKinds.map((k) => (
-            <option key={k.id} value={k.id}>
-              {k.name}
-            </option>
-          ))}
-        </select>
-        <span className="text-xs font-normal text-muted">{offerKinds.find((k) => k.id === offer.kind)?.hint}</span>
-      </label>
-
       <label className={labelClass}>
         What do people get?
         <input

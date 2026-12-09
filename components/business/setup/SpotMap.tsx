@@ -16,6 +16,8 @@ export function SpotMap({
   active = null,
   flagged,
   ring,
+  limit,
+  reveal = null,
   label,
   className,
   ...handlers
@@ -27,6 +29,10 @@ export function SpotMap({
   flagged?: boolean[];
   /** Show the 10-minute walk around the door, and fit it in view. */
   ring: boolean;
+  /** How far from the door a pin may stand before it shows red (a 10-minute walk unless set). */
+  limit?: number;
+  /** A spot to bring into view when it changes, like a place found by search. */
+  reveal?: LngLat | null;
   label: string;
   className: string;
 } & SpotHandlers) {
@@ -52,7 +58,7 @@ export function SpotMap({
       const make = await loadSpotPicker();
       // Gone while Mapbox loaded (React mounts twice in development): don't build a map.
       if (cancelled) return;
-      made = make(el, token, { door: firstDoor.current, ring }, () => ({
+      made = make(el, token, { door: firstDoor.current, ring, limit }, () => ({
         ...latest.current,
         onDoorMove: doorDrags ? (at: LngLat) => latest.current.onDoorMove?.(at) : undefined,
       }));
@@ -66,7 +72,7 @@ export function SpotMap({
       made?.destroy();
       setPicker(null);
     };
-  }, [ring, doorDrags]);
+  }, [ring, doorDrags, limit]);
 
   useEffect(() => {
     picker?.setDoor(door);
@@ -74,6 +80,9 @@ export function SpotMap({
   useEffect(() => {
     picker?.setSpots(spots, active, flagged);
   }, [picker, spots, active, flagged]);
+  useEffect(() => {
+    if (reveal) picker?.reveal(reveal);
+  }, [picker, reveal]);
 
   if (failed) {
     return (

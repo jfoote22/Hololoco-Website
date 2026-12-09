@@ -54,7 +54,11 @@ const MAX_BLOCKS = 7;
 
 type Props = { draft: Draft; update: (change: Partial<Draft>) => void };
 
-export function WhenStep({ draft, update }: Props) {
+/**
+ * `timingOnly`: just when it's on the map (the business offer flow asks who sees it and how
+ * rare it is elsewhere, or not at all).
+ */
+export function WhenStep({ draft, update, timingOnly = false }: Props & { timingOnly?: boolean }) {
   const timing = draft.timing;
   const setTiming = (next: Timing) => update({ timing: next });
 
@@ -67,6 +71,7 @@ export function WhenStep({ draft, update }: Props) {
             ["always", "Always", "Until you pause or delete it."],
             ["once", "One time", "From a start to an end, like an event."],
             ["weekly", "Every week", "On certain days and hours."],
+            ["popup", "Pop-up", "A few minutes at a time, a few times a day. Hard to catch, so it feels like a find."],
           ] as const
         ).map(([kind, name, line]) => (
           <label key={kind} className={choiceCard}>
@@ -85,30 +90,32 @@ export function WhenStep({ draft, update }: Props) {
         ))}
       </fieldset>
 
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-semibold">Who sees it?</legend>
-        {(
-          [
-            ["everyone", "Everyone", "Anyone who comes by in the app."],
-            ["friends", "Only my friends", "Your friends in the app see it and can collect it. It's left off the public map."],
-            ...(draft.audience === "link" ? ([["link", "Only people with its link", "It isn't on the map."]] as const) : []),
-          ] as const
-        ).map(([audience, name, line]) => (
-          <label key={audience} className={choiceCard}>
-            <input
-              type="radio"
-              name="audience"
-              checked={draft.audience === audience}
-              onChange={() => update({ audience })}
-              className="mt-1 accent-accent"
-            />
-            <span className="text-sm">
-              <b className="block">{name}</b>
-              <span className="text-muted">{line}</span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
+      {!timingOnly && (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-2 text-sm font-semibold">Who sees it?</legend>
+          {(
+            [
+              ["everyone", "Everyone", "Anyone who comes by in the app."],
+              ["friends", "Only my friends", "Your friends in the app see it and can collect it. It's left off the public map."],
+              ...(draft.audience === "link" ? ([["link", "Only people with its link", "It isn't on the map."]] as const) : []),
+            ] as const
+          ).map(([audience, name, line]) => (
+            <label key={audience} className={choiceCard}>
+              <input
+                type="radio"
+                name="audience"
+                checked={draft.audience === audience}
+                onChange={() => update({ audience })}
+                className="mt-1 accent-accent"
+              />
+              <span className="text-sm">
+                <b className="block">{name}</b>
+                <span className="text-muted">{line}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       {timing.kind === "once" && (
         <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
@@ -160,56 +167,194 @@ export function WhenStep({ draft, update }: Props) {
         </div>
       )}
 
+      {timing.kind === "popup" && <PopupFields timing={timing} onChange={setTiming} />}
+
       {timing.kind !== "always" && <TimeZone value={draft.timeZone} onChange={(timeZone) => update({ timeZone })} />}
 
-      {draft.type === "offer" && (
-        <>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1 text-sm font-semibold">How rare is it?</legend>
-            <p className="mb-1 text-[13px] text-muted">
-              Rarer offers are harder to find in the app and look more special.
-            </p>
-            {RARITIES.map(({ rarity, name, line }) => {
-              const closed = CLOSED.includes(rarity);
-              return (
-                <label key={rarity} className={`${choiceCard} ${closed ? "cursor-not-allowed opacity-60" : ""}`}>
-                  <input
-                    type="radio"
-                    name="rarity"
-                    disabled={closed}
-                    checked={draft.offer.rarity === rarity}
-                    onChange={() => update({ offer: { ...draft.offer, rarity } })}
-                    className="mt-1 accent-accent"
-                  />
-                  <span className="text-sm">
-                    <b className="flex items-center gap-2">
-                      <RarityGem rarity={rarity} />
-                      {name}
-                      {closed && <span className="text-[12px] font-medium text-muted">Opens later</span>}
-                    </b>
-                    <span className="text-muted">{line}</span>
-                  </span>
-                </label>
-              );
-            })}
-          </fieldset>
+      {draft.type === "offer" && !timingOnly && <OfferClassFields draft={draft} update={update} />}
+    </div>
+  );
+}
 
-          <label className={choiceCard}>
-            <input
-              type="checkbox"
-              checked={draft.offer.inQuests}
-              onChange={(event) => update({ offer: { ...draft.offer, inQuests: event.target.checked } })}
-              className="mt-1 size-4 accent-accent"
-            />
-            <span className="text-sm">
-              <b className="block">Let it be part of quests</b>
-              <span className="text-muted">
-                Hololoco can link your offer with other businesses nearby into a quest, where people collect one stage
-                after another. Common offers fit the first stages; rare ones the last. You can leave at any time.
+/** How rare an offer is, and whether it can be part of quests. */
+export function OfferClassFields({ draft, update }: Props) {
+  return (
+    <>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-sm font-semibold">How rare is it?</legend>
+        <p className="mb-1 text-[13px] text-muted">
+          Rarer offers are harder to find in the app and look more special.
+        </p>
+        {RARITIES.map(({ rarity, name, line }) => {
+          const closed = CLOSED.includes(rarity);
+          return (
+            <label key={rarity} className={`${choiceCard} ${closed ? "cursor-not-allowed opacity-60" : ""}`}>
+              <input
+                type="radio"
+                name="rarity"
+                disabled={closed}
+                checked={draft.offer.rarity === rarity}
+                onChange={() => update({ offer: { ...draft.offer, rarity } })}
+                className="mt-1 accent-accent"
+              />
+              <span className="text-sm">
+                <b className="flex items-center gap-2">
+                  <RarityGem rarity={rarity} />
+                  {name}
+                  {closed && <span className="text-[12px] font-medium text-muted">Opens later</span>}
+                </b>
+                <span className="text-muted">{line}</span>
               </span>
-            </span>
+            </label>
+          );
+        })}
+      </fieldset>
+
+      <label className={choiceCard}>
+        <input
+          type="checkbox"
+          checked={draft.offer.inQuests}
+          onChange={(event) => update({ offer: { ...draft.offer, inQuests: event.target.checked } })}
+          className="mt-1 size-4 accent-accent"
+        />
+        <span className="text-sm">
+          <b className="block">Let it be part of quests</b>
+          <span className="text-muted">
+            Hololoco can link your offer with other businesses nearby into a quest, where people collect one stage
+            after another. Common offers fit the first stages; rare ones the last. You can leave at any time.
+          </span>
+        </span>
+      </label>
+    </>
+  );
+}
+
+type Popup = Extract<Timing, { kind: "popup" }>;
+
+/** A pop-up: how long each time, and when: random times between hours, or set times. */
+function PopupFields({ timing, onChange }: { timing: Popup; onChange: (next: Timing) => void }) {
+  const chip = (on: boolean) =>
+    `min-h-11 rounded-lg border px-3 text-sm font-semibold ${on ? "border-accent bg-accent-wash" : "border-line bg-surface hover:border-accent"}`;
+  const set = timing.times !== null;
+  const days = timing.blocks[0]?.days ?? [];
+  const setDays = (next: Weekday[]) => onChange({ ...timing, blocks: timing.blocks.map((b) => ({ ...b, days: next })) });
+  return (
+    <div className="flex flex-col gap-4">
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-2 text-sm font-semibold">How long each time?</legend>
+        <div className="flex flex-wrap gap-2">
+          {[10, 20, 30, 60].map((m) => (
+            <button key={m} type="button" aria-pressed={timing.minutes === m} onClick={() => onChange({ ...timing, minutes: m })} className={chip(timing.minutes === m)}>
+              {m} min
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-2 text-sm font-semibold">When does it pop up?</legend>
+        <label className={choiceCard}>
+          <input
+            type="radio"
+            name="popup-mode"
+            checked={!set}
+            onChange={() => onChange({ ...timing, times: null, blocks: [{ days, start: "11:00", end: "19:00" }] })}
+            className="mt-1 accent-accent"
+          />
+          <span className="text-sm">
+            <b className="block">At random times</b>
+            <span className="text-muted">New times every day, between the hours you pick. Nobody can wait for it.</span>
+          </span>
+        </label>
+        <label className={choiceCard}>
+          <input
+            type="radio"
+            name="popup-mode"
+            checked={set}
+            onChange={() => onChange({ ...timing, times: ["12:00"], blocks: [{ days, start: "00:00", end: "23:59" }] })}
+            className="mt-1 accent-accent"
+          />
+          <span className="text-sm">
+            <b className="block">At set times</b>
+            <span className="text-muted">The same times each day, so you can announce them: &ldquo;free pastry at 3&rdquo;.</span>
+          </span>
+        </label>
+      </fieldset>
+      {!set ? (
+        <>
+          <label className={labelClass}>
+            How many times a day?
+            <select
+              value={timing.count}
+              onChange={(e) => onChange({ ...timing, count: Number(e.target.value) })}
+              className={`${inputClass} max-w-40`}
+            >
+              {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
+                <option key={n} value={n}>
+                  {n === 1 ? "Once" : `${n} times`}
+                </option>
+              ))}
+            </select>
           </label>
+          {timing.blocks.map((block, i) => (
+            <HoursBlock
+              key={i}
+              index={i}
+              block={block}
+              canRemove={timing.blocks.length > 1}
+              onChange={(next) => onChange({ ...timing, blocks: timing.blocks.map((b, j) => (j === i ? next : b)) })}
+              onRemove={() => onChange({ ...timing, blocks: timing.blocks.filter((_, j) => j !== i) })}
+            />
+          ))}
         </>
+      ) : (
+        <div className="flex flex-col gap-3 rounded-lg border border-line p-3">
+          <div className="flex justify-between gap-1" role="group" aria-label="Days">
+            {DAYS.map(({ day, short, name }) => (
+              <button
+                key={day}
+                type="button"
+                aria-pressed={days.includes(day)}
+                aria-label={name}
+                title={name}
+                onClick={() => setDays(days.includes(day) ? days.filter((d) => d !== day) : [...days, day])}
+                className="size-11 rounded-full border border-line text-sm font-semibold aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:text-on-accent"
+              >
+                {short}
+              </button>
+            ))}
+          </div>
+          {(timing.times ?? []).map((t, i) => (
+            <div key={i} className="flex items-end gap-2">
+              <label className={`${labelClass} flex-1`}>
+                {`Time ${i + 1}`}
+                <input
+                  type="time"
+                  value={t}
+                  onChange={(e) => onChange({ ...timing, times: (timing.times ?? []).map((x, j) => (j === i ? e.target.value : x)) })}
+                  className={inputClass}
+                />
+              </label>
+              {(timing.times ?? []).length > 1 && (
+                <button
+                  type="button"
+                  className={textButton}
+                  onClick={() => onChange({ ...timing, times: (timing.times ?? []).filter((_, j) => j !== i) })}
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          ))}
+          {(timing.times ?? []).length < 12 && (
+            <button
+              type="button"
+              className={`${textButton} self-start`}
+              onClick={() => onChange({ ...timing, times: [...(timing.times ?? []), "15:00"] })}
+            >
+              Add a time
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

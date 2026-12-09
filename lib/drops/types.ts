@@ -53,7 +53,12 @@ export type WeeklyBlock = { days: Weekday[]; start: string; end: string };
 export type Timing =
   | { kind: "always" }
   | { kind: "once"; start: string; end: string }
-  | { kind: "weekly"; blocks: WeeklyBlock[] };
+  | { kind: "weekly"; blocks: WeeklyBlock[] }
+  /**
+   * On the map for `minutes` at a time, within the days and hours of its blocks: at set
+   * `times` ("HH:MM"), or `count` times a day at random times that change daily (times null).
+   */
+  | { kind: "popup"; minutes: number; count: number; times: string[] | null; blocks: WeeklyBlock[] };
 
 export type Drop = {
   id: string;
@@ -101,6 +106,10 @@ export type Offer = {
   /** It loses this share of its value every decayDays days after it's posted (0: it doesn't). */
   decayPercent: number;
   decayDays: number;
+  /** A collected coupon is good for this many days (null: no limit) ... */
+  validDays?: number | null;
+  /** ... or until its value reaches $0. */
+  expiresWithValue?: boolean;
   /** What it's worth now, worked out by the database. */
   valueNowCents: number | null;
 };
@@ -222,6 +231,8 @@ export type OfferInput = {
   valueCents: number | null;
   decayPercent: number;
   decayDays: number;
+  validDays?: number | null;
+  expiresWithValue?: boolean;
 };
 
 /** What the add flow sends to the database (save_drop). No id means a new drop. */

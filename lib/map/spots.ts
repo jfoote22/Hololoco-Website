@@ -16,6 +16,8 @@ export type SpotPicker = {
    * `flagged` ones show red (a busy spot), like ones too far from the door.
    */
   setSpots(spots: (LngLat | null)[], active: number | null, flagged?: boolean[]): void;
+  /** Brings a spot into view, if it isn't already (a place found by search). */
+  reveal(at: LngLat): void;
   destroy(): void;
 };
 
@@ -47,7 +49,7 @@ const DOOR_GLYPH =
 export type MakeSpotPicker = (
   container: HTMLElement,
   accessToken: string,
-  start: { door: LngLat; ring: boolean },
+  start: { door: LngLat; ring: boolean; limit?: number },
   handlers: () => SpotHandlers,
 ) => SpotPicker;
 
@@ -64,7 +66,7 @@ function makeSpotPicker(
   gl: typeof import("mapbox-gl").default,
   container: HTMLElement,
   accessToken: string,
-  start: { door: LngLat; ring: boolean },
+  start: { door: LngLat; ring: boolean; limit?: number },
   handlers: () => SpotHandlers,
 ): SpotPicker {
   let door = start.door;
@@ -192,7 +194,7 @@ function makeSpotPicker(
         }
         const entry = (pins[i] ??= pinAt(i, at));
         entry.marker.setLngLat([at.lng, at.lat]);
-        const far = metresBetween(door, at) > WALK_M;
+        const far = metresBetween(door, at) > (start.limit ?? WALK_M);
         const problem = far ? ", too far from your door" : flagged[i] ? ", on a busy spot" : "";
         entry.el.classList.toggle("hl-spot-active", active === i);
         entry.el.classList.toggle("hl-spot-far", Boolean(problem));
@@ -204,6 +206,9 @@ function makeSpotPicker(
         delete pins[i];
       }
       pins.length = Math.min(pins.length, spots.length);
+    },
+    reveal(at) {
+      if (!map.getBounds()?.contains([at.lng, at.lat])) map.flyTo({ center: [at.lng, at.lat], zoom: Math.max(map.getZoom(), 15) });
     },
     destroy() {
       resize.disconnect();

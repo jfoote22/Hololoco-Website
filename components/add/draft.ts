@@ -40,6 +40,9 @@ export type DraftOffer = {
   /** 0: keeps its value. */
   decayPercent: number;
   decayDays: number;
+  /** Kept as they are when an offer is edited here (saved offers set them). */
+  validDays?: number | null;
+  expiresWithValue?: boolean;
 };
 
 /** An object as an item in one of the person's collections (lib/collections.ts). */
@@ -210,6 +213,8 @@ export function draftFromDrop(drop: MyDrop): Draft {
           value: drop.offer.valueCents === null ? "" : (drop.offer.valueCents / 100).toFixed(2).replace(/\.00$/, ""),
           decayPercent: drop.offer.decayPercent,
           decayDays: drop.offer.decayDays,
+          validDays: drop.offer.validDays ?? null,
+          expiresWithValue: drop.offer.expiresWithValue ?? false,
         }
       : OFFER_DEFAULTS,
     collectible: drop.collectible
@@ -293,11 +298,19 @@ function nowIn(timeZone: string): string {
 export function defaultTiming(kind: Timing["kind"]): Timing {
   if (kind === "always") return { kind };
   if (kind === "weekly") return { kind, blocks: [{ days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" }] };
+  if (kind === "popup")
+    return { kind, minutes: 20, count: 3, times: null, blocks: [{ days: [0, 1, 2, 3, 4, 5, 6], start: "11:00", end: "19:00" }] };
   const start = new Date();
   start.setMinutes(0, 0, 0);
   start.setHours(start.getHours() + 1);
   const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
   return { kind, start: localStamp(start), end: localStamp(end) };
+}
+
+function minutesBetween(start: string, end: string): number {
+  const [h1, m1] = start.split(":").map(Number);
+  const [h2, m2] = end.split(":").map(Number);
+  return h2 * 60 + m2 - (h1 * 60 + m1) + (end >= "23:59" ? 1 : 0);
 }
 
 function blockProblem(block: WeeklyBlock): string | null {
@@ -340,6 +353,15 @@ export function problems(draft: Draft, step: Step): string[] {
       if (!t.start || !t.end) found.push("Choose when it starts and ends.");
       else if (t.end <= t.start) found.push("It has to end after it starts.");
       else if (t.end <= nowIn(draft.timeZone)) found.push("It has to end in the future.");
+    }
+    if (t.kind === "popup") {
+      if (t.blocks.length === 0) found.push("Pick the days it pops up.");
+      const first = t.times ? null : t.blocks.map(blockProblem).find(Boolean);
+      if (first) found.push(first);
+      if (t.blocks.some((b) => b.days.length === 0)) found.push("Pick at least one day.");
+      if (t.times && t.times.length === 0) found.push("Add at least one time, or choose random times.");
+      if (!t.times && t.blocks.some((b) => minutesBetween(b.start, b.end) < t.minutes))
+        found.push("Its hours have to be longer than one pop-up.");
     }
     if (t.kind === "weekly") {
       if (t.blocks.length === 0) found.push("Add at least one set of hours, or choose Always.");

@@ -2914,14 +2914,19 @@ select set_config('t.v1', perm_test.place('f1f1f1f1-0000-4000-8000-000000000031'
 update public.offers set value_cents = 1000, decay_percent = 10, decay_days = 1, created_at = now() - interval '3 days 1 hour'
 where drop_id = current_setting('t.v1');
 insert into perm_test.results (test, passed, detail)
-select 'an offer loses its share of value every period, by the database''s clock',
-       (public.drop_to_json(d) -> 'offer' ->> 'valueNowCents')::int = 729, public.drop_to_json(d) -> 'offer' ->> 'valueNowCents'
+select 'an offer loses its share of its original value every period, by the database''s clock',
+       (public.drop_to_json(d) -> 'offer' ->> 'valueNowCents')::int = 700, public.drop_to_json(d) -> 'offer' ->> 'valueNowCents'
 from public.drops d where d.id = current_setting('t.v1');
 insert into perm_test.results (test, passed, detail)
 values ('an offer with no value or no decay keeps what it had',
         public.offer_value_now(null, 10, 1, now() - interval '9 days') is null
         and public.offer_value_now(500, 0, 1, now() - interval '9 days') = 500
         and public.offer_value_now(500, 50, 1, now() - interval '400 days') = 0, null);
+insert into perm_test.results (test, passed, detail)
+values ('$20 losing 25% a day is $10 after 2 days and $0 after 4',
+        public.offer_value_now(2000, 25, 1, now() - interval '2 days 1 hour') = 1000
+        and public.offer_value_now(2000, 25, 1, now() - interval '4 days 1 hour') = 0
+        and public.offer_value_now(2000, 25, 1, now() - interval '9 days') = 0, null);
 
 -- Test quests go before their businesses do.
 delete from public.quests q
@@ -3215,8 +3220,8 @@ insert into public.counters (id, business_id, name, lat, lng)
 values ('wrongctr', 'f1f1f1f1-0000-4000-8000-000000000031', 'Elsewhere', 63.0, -30.0);
 
 do $$ begin
-  perform perm_test.expect('nobody can make an epic or legendary offer yet',
-    $q$select perm_test.offer('c1c1c1c1-0000-4000-8000-000000000041', 63.1, 'epic')$q$, 'class_not_open');
+  perform perm_test.expect('nobody can make a legendary offer yet',
+    $q$select perm_test.offer('c1c1c1c1-0000-4000-8000-000000000041', 63.1, 'legendary')$q$, 'class_not_open');
 end $$;
 
 set role anon;
@@ -3224,8 +3229,8 @@ do $$
 declare v_json jsonb := public.offer_classes();
 begin
   insert into perm_test.results (test, passed, detail)
-  values ('there are five offer classes; epic and legendary are closed',
-          jsonb_array_length(v_json) = 5 and v_json -> 3 ->> 'id' = 'epic' and not (v_json -> 3 ->> 'open')::boolean
+  values ('there are five offer classes; legendary is closed',
+          jsonb_array_length(v_json) = 5 and v_json -> 3 ->> 'id' = 'epic' and (v_json -> 3 ->> 'open')::boolean
           and not (v_json -> 4 ->> 'open')::boolean and (v_json -> 2 ->> 'open')::boolean, v_json::text);
 end $$;
 reset role;
@@ -3618,11 +3623,15 @@ do $$ begin
 end $$;
 reset role;
 
+-- An offer as save_drop takes it, for putting saved offers on the map.
+select set_config('t.odrop', '{"type": "offer", "title": "Two-for-one game rentals", "description": "", "objectId": "popcorn", "assetId": null, "placement": {"lat": 0, "lng": 0, "height": 0, "size": 4, "turn": 0}, "timeZone": "America/Chicago", "timing": {"kind": "always"}, "audience": "everyone", "offer": {"savings": "Two-for-one game rentals", "terms": "", "quantity": 50, "perPerson": 1, "rarity": "common", "inQuests": false, "kind": "deal", "category": "fun", "tradeable": true, "valueCents": null, "decayPercent": 0, "decayDays": 7}}', false);
+
 -- An extra pin placed on a crowded spot (the 20 drops at 46.0, -30.0 from the crowding
 -- tests) is refused, naming the pin, and nothing goes on the map.
 insert into auth.users (id, aud, role, email) values
   ('e6e6e6e6-0000-4000-8000-000000000056', 'authenticated', 'authenticated', 'setupcrowd@example.invalid');
-update public.profiles set plan = 'business' where id = 'e6e6e6e6-0000-4000-8000-000000000056';
+update public.profiles set plan = 'business', display_name = 'Crowd Games', adult_confirmed_at = now()
+where id = 'e6e6e6e6-0000-4000-8000-000000000056';
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"e6e6e6e6-0000-4000-8000-000000000056","role":"authenticated"}', false);
 do $$
@@ -3644,9 +3653,239 @@ begin
             and not exists (select 1 from public.drops d where d.owner_id = auth.uid())
             and (public.my_business() ->> 'setupDone') is distinct from 'true', sqlerrm || ' ' || coalesce(v_detail, ''));
   end;
+  -- Putting an offer on the map names a crowded spot too.
+  perform perm_test.expect('an offer''s spot on a crowded spot is named',
+    format('select public.save_offer_pins(%L, %L)', current_setting('t.odrop'),
+           '[{"lat": 46.0, "lng": -30.004}, {"lat": 46.0001, "lng": -30.0}]'), 'spot_crowded');
 end $$;
 reset role;
 select set_config('request.jwt.claims', '', false);
+
+-- ===== Saved offers ========================================================
+-- The games café keeps offers in its bank and puts one on the map at two spots: the two
+-- pins count as one offer for each person.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$
+declare v_saved jsonb; v_pins jsonb;
+begin
+  v_saved := public.save_offer('{"savings": " Two-for-one game rentals ", "terms": "Weekdays only.", "valueCents": 1200,
+                                 "decayPercent": 10, "perPerson": 1, "tradeable": false, "objectId": "popcorn"}');
+  perform set_config('t.so', v_saved ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('a business keeps the offers it makes in its bank',
+          jsonb_array_length(public.my_saved_offers()) = 1
+          and public.my_saved_offers() -> 0 ->> 'savings' = 'Two-for-one game rentals'
+          and (public.my_saved_offers() -> 0 ->> 'decayPercent')::int = 10
+          and (public.my_saved_offers() -> 0 ->> 'tradeable')::boolean = false, public.my_saved_offers()::text);
+  v_saved := public.save_offer(jsonb_build_object('id', current_setting('t.so'), 'savings', 'Two-for-one game rentals',
+                                                  'terms', 'Weekdays only.', 'decayPercent', 10));
+  insert into perm_test.results (test, passed, detail)
+  values ('a saved offer without a value keeps its value', (v_saved ->> 'decayPercent')::int = 0
+          and v_saved ->> 'valueCents' is null and v_saved ->> 'id' = current_setting('t.so'), v_saved::text);
+  perform perm_test.expect('a saved offer says what people get',
+    'select public.save_offer(''{"savings": "  "}'')', 'offer_incomplete');
+  v_pins := public.save_offer_pins(current_setting('t.odrop')::jsonb,
+    '[{"lat": 64.2, "lng": -20.0, "quantity": 30}, {"lat": 64.20054, "lng": -20.0, "quantity": 20}]', current_setting('t.so')::uuid);
+  perform set_config('t.op1', v_pins -> 0 ->> 'id', false);
+  perform set_config('t.op2', v_pins -> 1 ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('an offer goes on the map at each spot in one go, as one offer with its own stock at each',
+          jsonb_array_length(v_pins) = 2
+          and (select count(distinct o.pin_group) = 1 and bool_and(o.pin_group is not null)
+                      and bool_and(o.saved_offer_id = current_setting('t.so')::uuid)
+               from public.offers o where o.drop_id in (current_setting('t.op1'), current_setting('t.op2')))
+          and (select o.quantity from public.offers o where o.drop_id = current_setting('t.op1')) = 30
+          and (select o.quantity from public.offers o where o.drop_id = current_setting('t.op2')) = 20
+          and (public.my_saved_offers() -> 0 ->> 'pins')::int = 2, v_pins::text);
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e2e2e2e2-0000-4000-8000-000000000052","role":"authenticated"}', false);
+do $$ begin
+  insert into perm_test.results (test, passed, detail)
+  values ('a business''s saved offers are its own', jsonb_array_length(public.my_saved_offers()) = 0
+          and not exists (select 1 from public.saved_offers), null);
+  perform perm_test.expect('nobody else can put a business''s saved offer on the map',
+    format('select public.save_offer_pins(%L, %L, %L)', current_setting('t.odrop'), '[{"lat": 64.3, "lng": -20.0}]',
+           current_setting('t.so')), 'not_found');
+  perform perm_test.expect('saving offers comes with the Business plan',
+    'select public.save_offer(''{"savings": "A free drink"}'')', 'plan_needed');
+end $$;
+reset role;
+
+-- Someone new near the two pins.
+insert into auth.users (id, aud, role, email) values
+  ('e7e7e7e7-0000-4000-8000-000000000057', 'authenticated', 'authenticated', 'offerpins@example.invalid');
+update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
+where id = 'e7e7e7e7-0000-4000-8000-000000000057';
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e7e7e7e7-0000-4000-8000-000000000057","role":"authenticated"}', false);
+do $$
+declare v_first jsonb;
+begin
+  v_first := public.capture(current_setting('t.op1'), 64.2, -20.0, 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('claiming an offer at one of its pins earns XP', (v_first ->> 'xp')::int > 0, v_first::text);
+  perform perm_test.expect('an offer''s other pins count as the same offer',
+    format('select public.capture(%L, 64.2, -20.0, 30)', current_setting('t.op2')), 'already_captured');
+  insert into perm_test.results (test, passed, detail)
+  values ('an offer''s other pins leave the map for someone who has claimed it',
+          exists (select 1 from jsonb_array_elements(public.app_nearby(64.2, -20.0, 300) -> 'drops') x
+                  where x ->> 'id' = current_setting('t.op1'))
+          and not exists (select 1 from jsonb_array_elements(public.app_nearby(64.2, -20.0, 300) -> 'drops') x
+                          where x ->> 'id' = current_setting('t.op2')), null);
+end $$;
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$ begin
+  perform public.delete_saved_offer(current_setting('t.so')::uuid);
+  insert into perm_test.results (test, passed, detail)
+  values ('taking an offer out of the bank leaves its pins on the map',
+          jsonb_array_length(public.my_saved_offers()) = 0
+          and exists (select 1 from public.drops d where d.id = current_setting('t.op1'))
+          and (select o.saved_offer_id from public.offers o where o.drop_id = current_setting('t.op1')) is null, null);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- ===== Offer classes by kind of deal =========================================
+-- The kind of deal sets the class; an offer that comes again and again (epic) renews.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$
+declare v_free jsonb; v_epic jsonb; v_pins jsonb;
+begin
+  perform perm_test.expect('an offer that comes again and again says for how long',
+    'select public.save_offer(''{"savings": "Free coffee for a month", "dealKind": "repeat"}'')', 'repeat_needs_limit');
+  v_free := public.save_offer('{"savings": "A free game rental", "dealKind": "free"}');
+  v_epic := public.save_offer('{"savings": "Free coffee for a month", "dealKind": "repeat", "repeatUses": 30, "tradeable": true}');
+  insert into perm_test.results (test, passed, detail)
+  values ('the kind of deal sets the class: something free is rare, again and again is epic and can''t be traded',
+          v_free ->> 'rarity' = 'rare' and v_epic ->> 'rarity' = 'epic' and (v_epic ->> 'tradeable')::boolean = false
+          and (v_epic ->> 'repeatUses')::int = 30, v_free::text || v_epic::text);
+  v_pins := public.save_offer_pins(current_setting('t.odrop')::jsonb, '[{"lat": 64.0, "lng": -20.05}]', (v_free ->> 'id')::uuid);
+  insert into perm_test.results (test, passed, detail)
+  values ('an offer on the map gets its class from its kind of deal, whatever the page sent',
+          (select o.rarity = 'rare' and o.deal_kind = 'free' from public.offers o where o.drop_id = v_pins -> 0 ->> 'id'), v_pins::text);
+  perform perm_test.expect('an offer''s pins stay within 25 km of the door',
+    format('select public.save_offer_pins(%L, %L, %L)', current_setting('t.odrop'), '[{"lat": 64.3, "lng": -20.0}]', v_free ->> 'id'),
+    'spot_too_far');
+  v_pins := public.save_offer_pins(current_setting('t.odrop')::jsonb, '[{"lat": 64.0003, "lng": -20.0}]', (v_epic ->> 'id')::uuid);
+  perform set_config('t.epic', v_pins -> 0 ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('epic offers are open and legendary ones still closed',
+          (select o.rarity = 'epic' and not o.tradeable and o.repeat_uses = 30 from public.offers o where o.drop_id = current_setting('t.epic')), v_pins::text);
+end $$;
+reset role;
+update perm_test.results set passed = passed and private.offer_class_open('epic') and not private.offer_class_open('legendary')
+where test = 'epic offers are open and legendary ones still closed';
+
+insert into auth.users (id, aud, role, email) values
+  ('e8e8e8e8-0000-4000-8000-000000000058', 'authenticated', 'authenticated', 'epic@example.invalid');
+update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
+where id = 'e8e8e8e8-0000-4000-8000-000000000058';
+-- Epic offers show to few people on a given day (the rarity roll), so the coupon is handed
+-- over here as if collected.
+with i as (
+  insert into public.inventory (owner_id, drop_id, business_id, kind, rarity, tradeable, snapshot, source, captured_by)
+  select 'e8e8e8e8-0000-4000-8000-000000000058', d.id, d.owner_id, 'offer', 'epic', false, private.drop_snapshot(d), 'capture',
+         'e8e8e8e8-0000-4000-8000-000000000058'
+  from public.drops d where d.id = current_setting('t.epic')
+  returning id)
+select set_config('t.epicitem', (select id::text from i), false);
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e8e8e8e8-0000-4000-8000-000000000058","role":"authenticated"}', false);
+do $$
+declare v_item text; v_json jsonb; v_renewed text;
+begin
+  v_item := current_setting('t.epicitem');
+  v_json := public.redeem_at_counter(v_item::uuid, current_setting('t.sctr'), 64.0, -20.0, 5);
+  v_renewed := v_json -> 'renewed' ->> 'id';
+  insert into perm_test.results (test, passed, detail)
+  values ('an epic coupon comes back after it''s redeemed, for its holder only',
+          v_renewed is not null
+          and v_json -> 'renewed' ->> 'status' = 'held', v_json::text);
+  perform perm_test.expect('a renewed epic coupon is for the next day',
+    format('select public.start_redemption(%L::uuid)', v_renewed), 'too_soon');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+update perm_test.results set passed = passed and exists (
+  select 1 from public.inventory i
+  where i.owner_id = 'e8e8e8e8-0000-4000-8000-000000000058' and i.source = 'renew' and i.status = 'held' and not i.tradeable
+    and (i.snapshot -> 'renew' ->> 'use')::int = 2 and (i.snapshot -> 'renew' ->> 'of')::int = 30)
+where test = 'an epic coupon comes back after it''s redeemed, for its holder only';
+
+-- ===== Pop-ups, coupon life, closing times, whole offers on and off ==========
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"e1e1e1e1-0000-4000-8000-000000000051","role":"authenticated"}', false);
+do $$
+declare v_saved jsonb; v_pins jsonb; v_set text; v_rand text; v_now text := to_char(now() at time zone 'America/Chicago', 'HH24:MI');
+  v_day int := extract(dow from now() at time zone 'America/Chicago');
+begin
+  perform perm_test.expect('losing value can end a coupon only when it has a value that drops',
+    'select public.save_offer(''{"savings": "A free snack", "dealKind": "free", "expiresWithValue": true}'')', 'expiry_needs_decay');
+  v_saved := public.save_offer('{"savings": "$4 off any game", "dealKind": "discount", "validDays": 14}');
+  insert into perm_test.results (test, passed, detail)
+  values ('a saved offer says how long a collected coupon is good for (30 days unless set)',
+          (v_saved ->> 'validDays')::int = 14
+          and (public.save_offer('{"savings": "$1 off"}') ->> 'validDays')::int = 30, v_saved::text);
+  -- A pop-up at a set time that's open right now, and one at random times with hours that never open.
+  v_pins := public.save_offer_pins(jsonb_set(current_setting('t.odrop')::jsonb, '{timing}',
+              jsonb_build_object('kind', 'popup', 'minutes', 20, 'times', jsonb_build_array(to_char((now() at time zone 'America/Chicago') - interval '5 minutes', 'HH24:MI')),
+                                 'blocks', jsonb_build_array(jsonb_build_object('days', jsonb_build_array(v_day), 'start', '00:00', 'end', '23:59')))),
+              '[{"lat": 64.0, "lng": -20.06}]', (v_saved ->> 'id')::uuid);
+  v_set := v_pins -> 0 ->> 'id';
+  perform set_config('t.popset', v_set, false);
+  v_pins := public.save_offer_pins(jsonb_set(current_setting('t.odrop')::jsonb, '{timing}',
+              jsonb_build_object('kind', 'popup', 'minutes', 10, 'count', 3,
+                                 'blocks', jsonb_build_array(jsonb_build_object('days', jsonb_build_array((v_day + 3) % 7), 'start', '11:00', 'end', '19:00')))),
+              '[{"lat": 64.0, "lng": -20.07}]', (v_saved ->> 'id')::uuid);
+  v_rand := v_pins -> 0 ->> 'id';
+  perform set_config('t.poprand', v_rand, false);
+  perform set_config('t.popsaved', v_saved ->> 'id', false);
+  perform perm_test.expect('a pop-up says how many times and for how long',
+    format('select public.save_offer_pins(%L, %L)', jsonb_set(current_setting('t.odrop')::jsonb, '{timing}',
+           '{"kind": "popup", "minutes": 2, "count": 1, "blocks": [{"days": [1], "start": "09:00", "end": "17:00"}]}'),
+           '[{"lat": 64.0, "lng": -20.08}]'), 'popup_incomplete');
+  declare v_off int; v_off_pins int; v_on int; v_on_pins int;
+  begin
+    v_off := public.set_offer_paused((v_saved ->> 'id')::uuid, true);
+    v_off_pins := (select (j ->> 'pausedPins')::int from jsonb_array_elements(public.my_saved_offers()) j where j ->> 'id' = v_saved ->> 'id');
+    v_on := public.set_offer_paused((v_saved ->> 'id')::uuid, false);
+    v_on_pins := (select (j ->> 'pausedPins')::int from jsonb_array_elements(public.my_saved_offers()) j where j ->> 'id' = v_saved ->> 'id');
+    insert into perm_test.results (test, passed, detail)
+    values ('a whole offer goes off and on at once', v_off = 2 and v_off_pins = 2 and v_on = 2 and v_on_pins = 0,
+            format('off %s (%s paused), on %s (%s paused)', v_off, v_off_pins, v_on, v_on_pins));
+  end;
+end $$;
+reset role;
+insert into perm_test.results (test, passed, detail)
+select 'a pop-up is on the map only in its window, and says when it closes',
+       (select (j ->> 'openNow')::boolean and (j ->> 'closesAt')::timestamptz between now() + interval '14 minutes' and now() + interval '16 minutes'
+               and j -> 'timing' ->> 'kind' = 'popup' and (j -> 'timing' ->> 'minutes')::int = 20
+        from public.drops d, public.drop_to_json(d) j where d.id = current_setting('t.popset'))
+       and (select not (j ->> 'openNow')::boolean and j ->> 'closesAt' is null and (j -> 'timing' ->> 'count')::int = 3
+            from public.drops d, public.drop_to_json(d) j where d.id = current_setting('t.poprand')),
+       (select public.drop_to_json(d)::text from public.drops d where d.id = current_setting('t.popset'));
+-- A coupon collected from it is good for the offer's 14 days.
+insert into perm_test.results (test, passed, detail)
+select 'a collected coupon is good for the offer''s days',
+       (private.drop_snapshot(d) ->> 'validUntil')::timestamptz between now() + interval '13 days 23 hours' and now() + interval '14 days 1 hour',
+       private.drop_snapshot(d)::text
+from public.drops d where d.id = current_setting('t.popset');
+select set_config('hololoco.system', 'on', false);
+update public.offers set value_cents = 1000, decay_percent = 20, decay_days = 7, expires_with_value = true
+where drop_id = current_setting('t.popset');
+select set_config('hololoco.system', '', false);
+insert into perm_test.results (test, passed, detail)
+select 'a coupon can run out with its value: 20% a week reaches $0 in 5 weeks',
+       private.coupon_valid_until(o) = o.created_at + interval '35 days', private.coupon_valid_until(o)::text
+from public.offers o where o.drop_id = current_setting('t.popset');
 
 -- Someone picks up the welcome deal, then turns out to have been before: it's not for them,
 -- and the business's other welcome pins leave their map.
@@ -3811,7 +4050,7 @@ select set_config('request.jwt.claims', '', false);
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 406, count(*)::text || ' of 406'
+select 'every test recorded a result', count(*) = 433, count(*)::text || ' of 433'
 from perm_test.results;
 
 -- ===== Clean up, then show the results ====================================
@@ -3833,7 +4072,8 @@ delete from auth.users where id in (
   'c4c4c4c4-0000-4000-8000-000000000044', 'e1e1e1e1-0000-4000-8000-000000000051',
   'e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
   'e4e4e4e4-0000-4000-8000-000000000054', 'e5e5e5e5-0000-4000-8000-000000000055',
-  'e6e6e6e6-0000-4000-8000-000000000056');
+  'e6e6e6e6-0000-4000-8000-000000000056', 'e7e7e7e7-0000-4000-8000-000000000057',
+  'e8e8e8e8-0000-4000-8000-000000000058');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

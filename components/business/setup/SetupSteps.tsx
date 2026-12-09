@@ -3,15 +3,13 @@
 // The screens of the business setup. BusinessSetup holds the answers and moves between them.
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { choiceCard, inputClass, labelClass, primaryButton, secondaryButton } from "@/components/ui";
 import type { LngLat } from "@/lib/map/engine";
-import { metresBetween, WALK_M, walkMinutes } from "@/lib/map/walk";
 import type { Place } from "@/lib/map/places";
 import {
   businessType,
   businessTypes,
-  crowdedSpots,
   dealTitle,
   extraSpots,
   ladderSteps,
@@ -26,7 +24,9 @@ import {
   type SetupResult,
 } from "@/lib/setup";
 import { AddressSearch } from "./AddressSearch";
+import { PinPlacer, type CrowdedPin } from "../PinPlacer";
 import { SpotMap } from "./SpotMap";
+import { Stepper } from "../Stepper";
 
 type Update = (change: Partial<SetupDraft>) => void;
 
@@ -83,42 +83,6 @@ export const RefreshIcon = ({ size = 18 }: { size?: number }) => (
     <path d="M5.6 20.1v-4h4" />
   </Svg>
 );
-
-/** A number with − and + buttons. */
-function Stepper({
-  label,
-  value,
-  min,
-  max,
-  unit,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  unit: string;
-  onChange: (n: number) => void;
-}) {
-  const button = "flex size-11 items-center justify-center rounded-lg border border-line bg-surface text-xl font-semibold hover:border-accent disabled:opacity-45";
-  return (
-    <div className="flex flex-wrap items-center gap-3 pl-7">
-      <span className="text-sm font-semibold">{label}</span>
-      <div className="flex items-center gap-2">
-        <button type="button" className={button} aria-label={`One fewer (${label.toLowerCase()})`} disabled={value <= min} onClick={() => onChange(value - 1)}>
-          −
-        </button>
-        <span aria-live="polite" className="min-w-8 text-center text-xl font-semibold tabular-nums">
-          {value}
-        </span>
-        <button type="button" className={button} aria-label={`One more (${label.toLowerCase()})`} disabled={value >= max} onClick={() => onChange(value + 1)}>
-          +
-        </button>
-      </div>
-      <span className="text-[13px] text-muted">{unit}</span>
-    </div>
-  );
-}
 
 export function WelcomeScreen({ name, onStart }: { name: string; onStart: () => void }) {
   const row = (icon: ReactNode, title: string, text: string) => (
@@ -262,8 +226,7 @@ export function BusinessStep({
   );
 }
 
-/** An extra pin that couldn't go live: its spot already has 20 pins within 100 m. */
-export type CrowdedPin = { pin: number; at: LngLat };
+export type { CrowdedPin };
 
 export function DealStep({
   draft,
@@ -380,160 +343,14 @@ export function DealStep({
             onChange={(spreadCount) => update({ spreadCount })}
           />
           {draft.lat !== null && draft.lng !== null && (
-            <PinPlacer door={{ lat: draft.lat, lng: draft.lng }} draft={draft} update={update} crowded={crowded} />
+            <PinPlacer
+              door={{ lat: draft.lat, lng: draft.lng }}
+              spots={extraSpots(draft)}
+              onChange={(spots) => update({ spots })}
+              crowded={crowded}
+            />
           )}
         </>
-      )}
-    </div>
-  );
-}
-
-const spotKey = (at: LngLat) => `${at.lat},${at.lng}`;
-
-/** The extra welcome pins on a map around the door: tap to place the next one, drag to move. */
-function PinPlacer({
-  door,
-  draft,
-  update,
-  crowded,
-}: {
-  door: LngLat;
-  draft: SetupDraft;
-  update: Update;
-  crowded: CrowdedPin | null;
-}) {
-  const spots = extraSpots(draft);
-  const [chosen, setChosen] = useState<number | null>(null);
-
-  // Which spots are busy (20 public pins within 100 m already), asked as pins are placed.
-  // Answers are kept by spot, so pins that didn't move keep theirs while a new one is asked.
-  const key = JSON.stringify(spots);
-  const [busyAt, setBusyAt] = useState<Record<string, boolean>>({});
-  useEffect(() => {
-    let live = true;
-    const placed = JSON.parse(key) as (LngLat | null)[];
-    const timer = window.setTimeout(() => {
-      void crowdedSpots(placed).then((busy) => {
-        if (!live || busy.length !== placed.length) return;
-        setBusyAt((known) => {
-          const next = { ...known };
-          placed.forEach((at, i) => at && (next[spotKey(at)] = busy[i]));
-          return next;
-        });
-      });
-    }, 250);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [key]);
-  // A pin going live found its spot crowded, and it hasn't moved since.
-  const stuck = crowded && spots[crowded.pin - 1]?.lat === crowded.at.lat && spots[crowded.pin - 1]?.lng === crowded.at.lng;
-  const busy = spots.map((at, i) => (stuck && i === crowded.pin - 1) || (at !== null && busyAt[spotKey(at)] === true));
-  const firstBusy = busy.indexOf(true);
-
-  // The pin the next tap places: the one chosen, else the first not placed yet, else a busy one.
-  const firstOpen = spots.findIndex((at) => at === null);
-  const active =
-    chosen !== null && chosen < spots.length ? chosen : firstOpen >= 0 ? firstOpen : firstBusy >= 0 ? firstBusy : null;
-  // Back from going live with a busy pin: show the map, with that pin ready to move.
-  const panel = useRef<HTMLDivElement>(null);
-  const bounced = stuck ? crowded.pin : null;
-  useEffect(() => {
-    if (bounced === null) return;
-    const frame = window.requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "start" }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [bounced]);
-
-  function place(index: number, at: LngLat) {
-    const next = [...spots];
-    next[index] = at;
-    update({ spots: next });
-  }
-
-  const where = (at: LngLat | null) => {
-    if (!at) return "Not placed yet";
-    const metres = metresBetween(door, at);
-    if (metres < 15) return "At your door";
-    const minutes = walkMinutes(metres);
-    // "an 8-minute walk", "an 11-minute walk", "an 18-minute walk".
-    const an = minutes === 11 || minutes === 18 || String(minutes).startsWith("8") ? "an" : "a";
-    return metres > WALK_M
-      ? `Too far: about ${an} ${minutes}-minute walk. Keep it within 10.`
-      : `About ${an} ${minutes}-minute walk from your door`;
-  };
-
-  return (
-    <div ref={panel} className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-line p-3">
-      <div className="flex flex-col gap-0.5">
-        <b className="text-sm font-semibold">Place your pins</b>
-        {firstBusy >= 0 && (
-          <span role="alert" className="text-sm font-medium text-rejected">
-            Pin {firstBusy + 1}&apos;s spot already has 20 or more pins within 100 m, so it can&apos;t go there. Tap the map
-            to move it a little further away.
-          </span>
-        )}
-        <span aria-live="polite" className="text-[13px] text-muted">
-          {active !== null
-            ? `Tap the map where pin ${active + 1} should go. Drag any pin to move it.`
-            : "All placed. Drag a pin to move it, or choose one below and tap the map."}
-        </span>
-      </div>
-      <SpotMap
-        door={door}
-        spots={spots}
-        active={active}
-        flagged={busy}
-        ring
-        label="Map of a 10-minute walk around your door. Tap to place a pin, drag a pin to move it."
-        className="h-[360px]"
-        onTap={(at) => {
-          if (active === null) return;
-          place(active, at);
-          setChosen(null);
-        }}
-        onSpotMove={(index, at) => place(index, at)}
-        onSpotPick={(index) => setChosen(index)}
-      />
-      <ol className="flex flex-col gap-1.5">
-        {spots.map((at, i) => {
-          const far = (at !== null && metresBetween(door, at) > WALK_M) || busy[i];
-          return (
-            <li key={i}>
-              <button
-                type="button"
-                aria-pressed={active === i}
-                onClick={() => setChosen(i)}
-                className={`flex min-h-11 w-full items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm ${
-                  active === i ? "border-accent bg-accent-wash" : "border-line bg-surface hover:border-accent"
-                }`}
-              >
-                <span
-                  className={`flex size-7 shrink-0 items-center justify-center rounded-full text-[13px] font-bold ${
-                    far ? "bg-rejected text-on-rejected" : at ? "bg-accent text-on-accent" : "border-2 border-dashed border-line text-muted"
-                  }`}
-                >
-                  {i + 1}
-                </span>
-                <span className={far ? "text-rejected" : at ? "" : "text-muted"}>
-                  {busy[i] && at && metresBetween(door, at) <= WALK_M ? "Busy spot: 20 or more pins within 100 m" : where(at)}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-      {active !== null && (
-        <button
-          type="button"
-          className={`${secondaryButton} self-start`}
-          onClick={() => {
-            place(active, door);
-            setChosen(null);
-          }}
-        >
-          Put pin {active + 1} at my door
-        </button>
       )}
     </div>
   );
@@ -821,6 +638,17 @@ export function DoneScreen({
             : "A person looks at new deals from accounts under review. You'll see it go live on your business page."}
         </p>
       </div>
+      <section className="flex flex-col gap-2 rounded-xl bg-accent-wash p-4">
+        <h2 className="text-base font-semibold">Next: your first offer</h2>
+        <p className="text-sm">
+          Your welcome deal brings first-timers in. Now add an offer for the hours you&apos;d like busier, a night
+          you&apos;re hosting, or every day. There are ideas ready for your kind of business, and it&apos;s saved to use
+          again.
+        </p>
+        <Link href="/add" className={`${primaryButton} self-start`}>
+          Create your next offer
+        </Link>
+      </section>
       {atDoor > 0 && (
         <div className="flex flex-col gap-2 rounded-lg bg-accent-wash px-3 py-2.5 text-sm">
           <b className="font-semibold">
@@ -845,16 +673,13 @@ export function DoneScreen({
       </section>
       <div className="flex flex-wrap gap-2">
         {onPrint && (
-          <button type="button" className={primaryButton} onClick={onPrint}>
+          <button type="button" className={secondaryButton} onClick={onPrint}>
             Print my counter card
           </button>
         )}
-        <button type="button" className={onPrint ? secondaryButton : primaryButton} onClick={onHome}>
+        <button type="button" className={secondaryButton} onClick={onHome}>
           Go to my business page
         </button>
-        <Link href="/add" className={secondaryButton}>
-          Add another deal
-        </Link>
       </div>
     </div>
   );

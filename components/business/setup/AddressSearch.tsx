@@ -16,6 +16,8 @@ export function AddressSearch({
   placed,
   onType,
   onPick,
+  label = "Address",
+  hint,
 }: {
   value: string;
   near: LngLat;
@@ -23,6 +25,9 @@ export function AddressSearch({
   placed: boolean;
   onType: (text: string) => void;
   onPick: (place: Place) => void;
+  label?: string;
+  /** Replaces the hint under the box (it's about the business's door otherwise). */
+  hint?: string;
 }) {
   const id = useId();
   const [results, setResults] = useState<Place[]>([]);
@@ -62,7 +67,7 @@ export function AddressSearch({
   return (
     <div className="relative flex flex-col gap-1">
       <label htmlFor={id} className={labelClass}>
-        Address
+        {label}
       </label>
       <input
         id={id}
@@ -105,9 +110,10 @@ export function AddressSearch({
         <p className="text-[13px] text-muted">No matches. Try the street and number, or tap the map where your door is.</p>
       )}
       <p id={`${id}-hint`} className="text-[13px] text-muted">
-        {placed
+        {hint ??
+          (placed
           ? "Your welcome deal goes here, at your door. Drag the pin or tap the map to move it."
-          : "Pick your address from the list, or tap the map where your door is."}
+          : "Pick your address from the list, or tap the map where your door is.")}
       </p>
     </div>
   );

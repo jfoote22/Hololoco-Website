@@ -466,3 +466,25 @@ The middle button is Explore: a mode for finding deals with scans (migration
   `scanPickup` when collecting them gives a scan (staff set these with
   `set_scan_pickup(drop_id, kind, size_m, minutes)`).
 - `player_json` has `streakDays`.
+
+## Lyte (the thin build)
+
+The Lyte app (branch `HOLOLOCO_Lyte`) uses these. docs/lyte-gates.md lists what Lyte switches off.
+
+| Call | Who | What |
+|---|---|---|
+| `lyte_gift(lat, lng)` | anyone | The nearest welcome deal within 3 km, for a new player's first pin: `{ dropId, title, savings, business, distanceM }`, or null. |
+| `lyte_save(drop_id, share?)` | signed in | Saves a deal: no distance, no bag limit; the offer's own rules hold (live, welcome once, per person, stock). Saving again hands back the same item. Errors: `welcome_taken`, `already_saved`, `sold_out`, `not_available`, `own_drop`, `limit_saves`. |
+| `lyte_unsave(item_id)` | signed in | Takes it off the list; the stock goes back. |
+| `lyte_saved()` | signed in | Every deal you hold (`item_to_json` plus `ladderNow` and `blastEndsAt`), soonest to run out first. |
+| `lyte_redeem(drop_id? \| item_id?, counter, lat, lng, accuracy_m, mock, share?)` | signed in | At a counter card, within 150 m. `counter` is the card's link or code (scanned) or its 6-digit backup code (typed). Never raises: `{ ok: false, error }` or `{ ok: true, method, visit, firstVisit, next, ladderNow, check, … }`. Five misses in two minutes means `slow_down`. |
+| `lyte_share(drop_id)` | signed in | Your share link's code for a deal (the same each time): `hololoco.com/s/<code>`. |
+| `lyte_open_share(code)` | anyone | Counts an open (not the sender's) and returns `{ code, dropId, from, drop }`. |
+| `lyte_ladder(business_id)` | signed in | `{ business, visits, steps, level, next }`, or null without an active ladder. |
+
+When a friend redeems a deal through a share link for their first visit there, the sharer gets
+the business's thank-you coupon (inventory source `thanks`), once per friend per business.
+Blasts arrive as inventory source `blast` with `snapshot.blast.endsAt`.
+
+The business side (website) has `lyte_business_stats(days)`, `lyte_send_blast(payload)`,
+`lyte_save_thanks(payload)`, `lyte_thanks()` and `lyte_counter_codes()`.

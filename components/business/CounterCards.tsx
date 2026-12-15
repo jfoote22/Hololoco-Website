@@ -12,6 +12,7 @@ import { inputClass, labelClass, primaryButton, secondaryButton, textButton } fr
 import { counterUrl, myCounters, retireCounter, saveCounter, type Counter } from "@/lib/business";
 import type { MapPin } from "@/lib/map/engine";
 import { counterCardSvg, downloadCard, printCard } from "./CounterCardArt";
+import { counterCodes, spacedCode } from "@/lib/lyte";
 
 type Spot = { lat: number; lng: number };
 
@@ -24,10 +25,13 @@ export function CounterCards({ business, firstVisit }: { business: string; first
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  // Each card's 6-digit backup code, printed under its QR code.
+  const [codes, setCodes] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let live = true;
     void myCounters().then((c) => live && setCards(c));
+    void counterCodes().then((c) => live && setCodes(c));
     return () => {
       live = false;
     };
@@ -100,7 +104,7 @@ export function CounterCards({ business, firstVisit }: { business: string; first
       {cards && cards.length > 0 && (
         <ul className="flex flex-col gap-3">
           {cards.map((card) => {
-            const svg = counterCardSvg({ code: card.id, business, counter: card.name, firstVisit });
+            const svg = counterCardSvg({ code: card.id, business, counter: card.name, firstVisit, backupCode: codes[card.id] ?? null });
             return (
               <li key={card.id} className="flex gap-3 rounded-lg border border-line p-3">
                 <div
@@ -110,6 +114,12 @@ export function CounterCards({ business, firstVisit }: { business: string; first
                 <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">
                   <b className="font-semibold">{card.name}</b>
                   <span className="break-all text-[13px] text-muted">{counterUrl(card.id).replace("https://www.", "")}</span>
+                  {codes[card.id] && (
+                    <span className="text-[13px] text-muted">
+                      Backup code <b className="font-semibold text-ink tabular-nums">{spacedCode(codes[card.id])}</b>: people type it in the
+                      app if the camera won&apos;t scan. Reprint older cards to get it on them.
+                    </span>
+                  )}
                   <span className="text-[13px] text-muted">
                     {card.scans} scans ({card.scansThisWeek} this week) · {card.installs} app installs · {card.redemptions} redeemed here
                   </span>

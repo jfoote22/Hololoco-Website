@@ -17,6 +17,8 @@ import { myBusiness, type MyBusiness } from "@/lib/setup";
 import { CounterCards } from "./CounterCards";
 import { LadderForm } from "./LadderForm";
 import { LiveRedemptions } from "./LiveRedemptions";
+import { BlastForm, LyteNumbers, ThanksForm } from "./LyteTools";
+import { LYTE } from "@/lib/lyte";
 import { SavedOffers } from "./SavedOffers";
 import { WeekCount } from "./WeekCount";
 import { BusinessSetup } from "./setup/BusinessSetup";
@@ -119,6 +121,12 @@ export function BusinessStudio() {
           )}
           <WeekCount refresh={refresh} />
           <div className="border-t border-line" />
+          {LYTE && (
+            <>
+              <LyteNumbers refresh={refresh} />
+              <div className="border-t border-line" />
+            </>
+          )}
           <LiveRedemptions onNew={bump} />
           <div className="border-t border-line" />
           <CounterCards business={name} firstVisit={firstVisit} />
@@ -134,6 +142,14 @@ export function BusinessStudio() {
             </div>
             <LadderForm onSaved={setLadder} />
           </section>
+          {LYTE && (
+            <>
+              <div className="border-t border-line" />
+              <ThanksForm key={ladder ? "ladder" : "none"} />
+              <div className="border-t border-line" />
+              <BlastForm onSent={bump} />
+            </>
+          )}
           <div className="border-t border-line" />
           <section className="flex flex-col gap-2" aria-labelledby="email-heading">
             <h2 id="email-heading" className="text-base font-semibold">Weekly email</h2>

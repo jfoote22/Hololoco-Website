@@ -3319,6 +3319,11 @@ begin
   perform set_config('t.lp', v_json -> 'passOns' -> 0 ->> 'id', false);
   perform perm_test.expect('one coupon a visit: the next waits till another day',
     format('select public.start_redemption(%L)', current_setting('t.l2')), 'too_soon');
+  insert into perm_test.results (test, passed, detail)
+  select 'a coupon held back by the wait says so in the Saved list, and when it''s ready',
+         j ->> 'notNow' = 'too_soon'
+         and (j ->> 'readyAt')::timestamptz between now() + interval '19 hours' and now() + interval '21 hours', j::text
+  from jsonb_array_elements(public.lyte_saved()) j where j ->> 'id' = current_setting('t.l2');
   perform perm_test.expect('a pass-on is for a friend, not the one who earned it',
     format('select public.start_redemption(%L)', current_setting('t.lp')), 'pass_on_for_friend');
   perform perm_test.expect('pass-ons go to friends only',
@@ -4348,8 +4353,243 @@ select set_config('request.jwt.claims', '', false);
 -- A test whose check finds no row records nothing, so make sure none went missing.
 -- Update this number when adding or removing a test.
 insert into perm_test.results (test, passed, detail)
-select 'every test recorded a result', count(*) = 461, count(*)::text || ' of 461'
+select 'every test recorded a result', count(*) = 462, count(*)::text || ' of 462'
 from perm_test.results;
+
+-- ===== Lyte: save, redeem, share, blasts ===================================
+-- Lyte Cafe (Business plan) with a counter card, a three-step ladder and a thank-you
+-- coupon; a player who saves from far away and shares; a friend who comes through the
+-- link; and someone who keeps guessing.
+insert into auth.users (id, aud, role, email) values
+  ('1a1a1a1a-0000-4000-8000-000000000061', 'authenticated', 'authenticated', 'lytecafe@example.invalid'),
+  ('2a2a2a2a-0000-4000-8000-000000000062', 'authenticated', 'authenticated', 'lyteplayer@example.invalid'),
+  ('3a3a3a3a-0000-4000-8000-000000000063', 'authenticated', 'authenticated', 'lytefriend@example.invalid'),
+  ('4a4a4a4a-0000-4000-8000-000000000064', 'authenticated', 'authenticated', 'lyteguess@example.invalid');
+update public.profiles set display_name = 'Lyte Cafe', adult_confirmed_at = now(), plan = 'business'
+where id = '1a1a1a1a-0000-4000-8000-000000000061';
+update public.profiles set display_name = 'Tester', adult_confirmed_at = now()
+where id in ('2a2a2a2a-0000-4000-8000-000000000062', '3a3a3a3a-0000-4000-8000-000000000063',
+             '4a4a4a4a-0000-4000-8000-000000000064');
+update public.profiles set handle = 'lyte_sharer' where id = '2a2a2a2a-0000-4000-8000-000000000062';
+select set_config('t.ly1', perm_test.place('1a1a1a1a-0000-4000-8000-000000000061', 'offer', 66.0), false);
+select set_config('t.ly2', perm_test.place('1a1a1a1a-0000-4000-8000-000000000061', 'offer', 66.0005), false);
+update public.offers set welcome = true where drop_id = current_setting('t.ly1');
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"1a1a1a1a-0000-4000-8000-000000000061","role":"authenticated"}', false);
+do $$
+declare v_codes jsonb;
+begin
+  perform set_config('t.lyctr', public.save_counter(null, 'Till', 66.0, -30.0) ->> 'id', false);
+  perform perm_test.expect('a thank-you coupon needs a ladder first',
+    $q$select public.lyte_save_thanks('{"on": true, "savings": "A free cookie"}')$q$, 'ladder_needed');
+  perform public.save_ladder('{"active": true, "validDays": 30, "waitHours": 0, "passOns": 0, "steps": [
+    {"step": 1, "title": "First visit", "savings": "Free tea"},
+    {"step": 2, "title": "Second visit", "savings": "Free cake"},
+    {"step": 3, "title": "Third visit", "savings": "Free lunch"}]}');
+  perform perm_test.expect('a thank-you coupon that''s on needs its savings',
+    $q$select public.lyte_save_thanks('{"on": true}')$q$, 'thanks_savings');
+  perform public.lyte_save_thanks('{"on": true, "title": "Thanks!", "savings": "A free cookie", "valueCents": 300}');
+  insert into perm_test.results (test, passed, detail)
+  values ('a business reads back its thank-you coupon',
+          (public.lyte_thanks() ->> 'on')::boolean and public.lyte_thanks() ->> 'savings' = 'A free cookie'
+          and (public.lyte_thanks() ->> 'valueCents')::int = 300, public.lyte_thanks()::text);
+  v_codes := public.lyte_counter_codes();
+  perform set_config('t.lycode', v_codes ->> current_setting('t.lyctr'), false);
+  insert into perm_test.results (test, passed, detail)
+  values ('every counter card has a 6-digit backup code, and only its business sees it',
+          current_setting('t.lycode') ~ '^[0-9]{6}$' and jsonb_typeof(v_codes) = 'object'
+          and (select count(*) from jsonb_object_keys(v_codes)) = 1, v_codes::text);
+  perform perm_test.expect('blasts last 24, 48 or 72 hours',
+    $q$select public.lyte_send_blast('{"savings": "Half off", "hours": 12}')$q$, 'blast_bad');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role anon;
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.lyte_gift(66.0003, -30.0);
+  insert into perm_test.results (test, passed, detail)
+  values ('a new visitor''s gift pin is the nearest welcome deal', v_json ->> 'dropId' = current_setting('t.ly1'), v_json::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('an unknown share link shows nothing', public.lyte_open_share('nosuchcd') is null, null);
+  insert into perm_test.results (test, passed, detail)
+  values ('the map shows every deal for miles around, not only within sight',
+          (select count(*) from jsonb_array_elements(public.lyte_map(66.03, -30.0)) j
+           where j ->> 'id' in (current_setting('t.ly1'), current_setting('t.ly2'))) = 2, null);
+  perform perm_test.expect('saving needs an account', format('select public.lyte_save(%L)', current_setting('t.ly1')), 'permission denied%');
+end $$;
+reset role;
+
+-- The player saves the welcome deal from far away, and shares it.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"2a2a2a2a-0000-4000-8000-000000000062","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_again jsonb; v_list jsonb; v_share jsonb;
+begin
+  v_json := public.lyte_save(current_setting('t.ly1'));
+  v_again := public.lyte_save(current_setting('t.ly1'));
+  perform set_config('t.lyp1', v_json ->> 'id', false);
+  v_list := public.lyte_saved();
+  insert into perm_test.results (test, passed, detail)
+  values ('saving a deal needs no walk and no bag space, and saving it again hands back the same one',
+          v_json ->> 'source' = 'save' and v_again ->> 'id' = v_json ->> 'id' and jsonb_array_length(v_list) = 1
+          and v_list -> 0 -> 'ladderNow' -> 'next' ->> 'savings' = 'Free tea'
+          and (v_list -> 0 -> 'ladderNow' ->> 'visits')::int = 0, v_list::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('once the welcome deal is saved, it isn''t a gift any more', public.lyte_gift(66.0003, -30.0) is null, null);
+  v_share := public.lyte_share(current_setting('t.ly1'));
+  perform set_config('t.lyshare', v_share ->> 'code', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('sharing a deal makes one short link, the same each time',
+          v_share ->> 'code' ~ '^[a-z2-9]{8}$' and public.lyte_share(current_setting('t.ly1')) ->> 'code' = v_share ->> 'code', v_share::text);
+  perform perm_test.expect('share links can''t be read straight from the table',
+    'select count(*) from public.share_links', 'permission denied%');
+  -- Saved, then taken off the list: the stock comes back.
+  v_json := public.lyte_save(current_setting('t.ly2'));
+  perform public.lyte_unsave((v_json ->> 'id')::uuid);
+  insert into perm_test.results (test, passed, detail)
+  values ('taking a deal off the list takes it off', jsonb_array_length(public.lyte_saved()) = 1, null);
+  perform perm_test.expect('only a business sends blasts',
+    $q$select public.lyte_send_blast('{"savings": "Half off", "hours": 24}')$q$, 'plan_needed');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- The friend opens the link and redeems the deal straight from its pin at the till.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"3a3a3a3a-0000-4000-8000-000000000063","role":"authenticated"}', false);
+do $$
+declare v_open jsonb; v_far jsonb; v_json jsonb;
+begin
+  v_open := public.lyte_open_share(upper(current_setting('t.lyshare')));
+  insert into perm_test.results (test, passed, detail)
+  values ('a share link opens on its pin and says who sent it',
+          v_open ->> 'dropId' = current_setting('t.ly1') and v_open ->> 'from' = 'lyte_sharer', v_open::text);
+  v_far := public.lyte_redeem(drop_id => current_setting('t.ly1'), counter => current_setting('t.lyctr'),
+                              lat => 66.01, lng => -30.0, accuracy_m => 5, share => current_setting('t.lyshare'));
+  insert into perm_test.results (test, passed, detail)
+  values ('redeeming from too far away is refused, and saves nothing',
+          not (v_far ->> 'ok')::boolean and v_far ->> 'error' = 'too_far_from_counter'
+          and jsonb_array_length(public.lyte_saved()) = 0, v_far::text);
+  v_json := public.lyte_redeem(drop_id => current_setting('t.ly1'), counter => 'https://www.hololoco.com/c/' || current_setting('t.lyctr'),
+                               lat => 66.0004, lng => -30.0, accuracy_m => 5, share => current_setting('t.lyshare'));
+  insert into perm_test.results (test, passed, detail)
+  values ('a friend redeems straight from the pin by scanning: a first visit, with the ladder''s next reward',
+          (v_json ->> 'ok')::boolean and v_json ->> 'method' = 'scan' and (v_json ->> 'firstVisit')::boolean
+          and v_json -> 'ladderNow' -> 'next' ->> 'savings' = 'Free cake' and (v_json -> 'ladderNow' ->> 'visits')::int = 1,
+          v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+insert into perm_test.results (test, passed, detail)
+select 'a redemption keeps its deal, method, first visit, the 150 m check and the share link',
+       count(*) = 1 and bool_and(r.drop_id = current_setting('t.ly1') and r.method = 'scan' and r.first_visit
+                                 and r.within_radius and r.share_code = current_setting('t.lyshare')), null
+from public.redemptions r where r.player_id = '3a3a3a3a-0000-4000-8000-000000000063';
+insert into perm_test.results (test, passed, detail)
+select 'the sharer gets the business''s thank-you coupon once the friend has been',
+       count(*) = 1 and bool_and(i.snapshot -> 'offer' ->> 'savings' = 'A free cookie' and i.status = 'held'), null
+from public.inventory i where i.owner_id = '2a2a2a2a-0000-4000-8000-000000000062' and i.source = 'thanks';
+insert into perm_test.results (test, passed, detail)
+select 'a deal taken off the list goes back into its stock', o.claimed = 0, o.claimed::text
+from public.offers o where o.drop_id = current_setting('t.ly2');
+insert into perm_test.results (test, passed, detail)
+select 'a share link counts the opens of everyone but its sender',
+       (select s.opens from public.share_links s where s.code = current_setting('t.lyshare')) = 1, null;
+
+-- The player redeems their saved deal by typing the card's backup code.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"2a2a2a2a-0000-4000-8000-000000000062","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.lyte_redeem(item_id => current_setting('t.lyp1')::uuid, counter => current_setting('t.lycode'),
+                               lat => 66.0002, lng => -30.0, accuracy_m => 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('a saved deal redeems with the card''s 6-digit backup code',
+          (v_json ->> 'ok')::boolean and v_json ->> 'method' = 'code' and (v_json ->> 'visit')::int = 1, v_json::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('a deal you''ve redeemed stays on your map under Mine, even a welcome deal',
+          (select count(*) from jsonb_array_elements(public.lyte_kept()) j
+           where j ->> 'id' = current_setting('t.ly1') and j ->> 'kept' = 'redeemed') = 1, public.lyte_kept()::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('the Saved list says when a coupon can''t be used yet',
+          (select count(*) from jsonb_array_elements(public.lyte_saved()) j
+           where j ->> 'source' = 'ladder' and j ->> 'notNow' is null) = 1, public.lyte_saved()::text);
+  perform perm_test.expect('the same welcome deal can''t be had twice',
+    format('select public.lyte_save(%L)', current_setting('t.ly1')), 'welcome_taken');
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- Someone who keeps getting it wrong is slowed down.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"4a4a4a4a-0000-4000-8000-000000000064","role":"authenticated"}', false);
+do $$
+declare v_json jsonb;
+begin
+  v_json := public.lyte_redeem(drop_id => current_setting('t.ly2'), counter => 'wrongctr', lat => 63.0, lng => -30.0, accuracy_m => 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('another business''s counter doesn''t redeem it', v_json ->> 'error' = 'wrong_counter', v_json::text);
+  for k in 1 .. 4 loop
+    v_json := public.lyte_redeem(drop_id => current_setting('t.ly2'), counter => '000000', lat => 66.0, lng => -30.0, accuracy_m => 5);
+  end loop;
+  v_json := public.lyte_redeem(drop_id => current_setting('t.ly2'), counter => current_setting('t.lyctr'),
+                               lat => 66.0, lng => -30.0, accuracy_m => 5);
+  insert into perm_test.results (test, passed, detail)
+  values ('after five misses in two minutes, even a right try waits', v_json ->> 'error' = 'slow_down', v_json::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+-- The café sends a blast to the people who've been.
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"1a1a1a1a-0000-4000-8000-000000000061","role":"authenticated"}', false);
+do $$
+declare v_json jsonb; v_stats jsonb;
+begin
+  v_json := public.lyte_send_blast('{"title": "Rainy day", "savings": "Half off soup", "valueCents": 800, "hours": 48, "audience": "redeemed"}');
+  perform set_config('t.lyblast', v_json ->> 'id', false);
+  insert into perm_test.results (test, passed, detail)
+  values ('a blast goes to the people who have redeemed there', (v_json ->> 'sent')::int = 2, v_json::text);
+  perform perm_test.expect('one blast every three days',
+    $q$select public.lyte_send_blast('{"savings": "Free soup", "hours": 24}')$q$, 'blast_too_soon');
+  v_stats := public.lyte_business_stats(30);
+  insert into perm_test.results (test, passed, detail)
+  values ('the business sees new and returning, scan and code, shares and blasts',
+          (v_stats ->> 'total')::int = 2 and (v_stats ->> 'new')::int = 2 and (v_stats ->> 'returning')::int = 0
+          and (v_stats ->> 'byScan')::int = 1 and (v_stats ->> 'byCode')::int = 1 and (v_stats ->> 'fromShares')::int = 1
+          and (v_stats -> 'shares' ->> 'friendsCame')::int = 1 and (v_stats -> 'shares' ->> 'thanksGiven')::int = 1
+          and (v_stats -> 'blasts' -> 0 ->> 'sent')::int = 2 and jsonb_array_length(v_stats -> 'timeline') = 1
+          and v_stats ->> 'nextBlastAt' is not null, v_stats::text);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"3a3a3a3a-0000-4000-8000-000000000063","role":"authenticated"}', false);
+do $$
+declare v_blast jsonb;
+begin
+  select j into v_blast from jsonb_array_elements(public.lyte_saved()) j where j ->> 'source' = 'blast';
+  insert into perm_test.results (test, passed, detail)
+  values ('a blast arrives in the saved list with its end time, losing half its value each day',
+          v_blast ->> 'blastEndsAt' is not null and v_blast -> 'drop' -> 'offer' ->> 'decayPercent' = '50'
+          and (v_blast ->> 'valueNowCents')::int = 800
+          and (v_blast ->> 'validUntil')::timestamptz between now() + interval '47 hours' and now() + interval '49 hours',
+          v_blast::text);
+  insert into perm_test.results (test, passed, detail)
+  values ('a player sees no business''s numbers', (public.lyte_business_stats(30) ->> 'total')::int = 0, null);
+end $$;
+reset role;
+select set_config('request.jwt.claims', '', false);
+
+delete from private.redeem_attempts where player_id in (
+  '2a2a2a2a-0000-4000-8000-000000000062', '3a3a3a3a-0000-4000-8000-000000000063', '4a4a4a4a-0000-4000-8000-000000000064');
 
 -- ===== Clean up, then show the results ====================================
 drop table if exists pg_temp.perm_test_results;
@@ -4371,7 +4611,9 @@ delete from auth.users where id in (
   'e2e2e2e2-0000-4000-8000-000000000052', 'e3e3e3e3-0000-4000-8000-000000000053',
   'e4e4e4e4-0000-4000-8000-000000000054', 'e5e5e5e5-0000-4000-8000-000000000055',
   'e6e6e6e6-0000-4000-8000-000000000056', 'e7e7e7e7-0000-4000-8000-000000000057',
-  'e8e8e8e8-0000-4000-8000-000000000058', 'e9e9e9e9-0000-4000-8000-000000000059');
+  'e8e8e8e8-0000-4000-8000-000000000058', 'e9e9e9e9-0000-4000-8000-000000000059',
+  '1a1a1a1a-0000-4000-8000-000000000061', '2a2a2a2a-0000-4000-8000-000000000062',
+  '3a3a3a3a-0000-4000-8000-000000000063', '4a4a4a4a-0000-4000-8000-000000000064');
 delete from public.moderation_events
 where drop_id in (current_setting('t.d1'), current_setting('t.a1'), current_setting('t.a_open'), current_setting('t.f1'),
                   current_setting('t.a_paused'), current_setting('t.a_link'), current_setting('t.a_over'),

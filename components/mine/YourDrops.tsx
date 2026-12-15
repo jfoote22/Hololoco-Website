@@ -9,6 +9,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { signOut, useSession } from "@/components/auth/session";
 import { SkinPicker } from "@/components/SkinPicker";
+import { LYTE } from "@/lib/lyte";
 import { DropThumb } from "@/components/DropThumb";
 import { Fold } from "@/components/Fold";
 import { useMap } from "@/components/map/MapProvider";
@@ -390,12 +391,16 @@ export function YourDrops() {
             Events
           </Link>
         )}
-        <Link href="/collections" className={textButton}>
-          Collections
-        </Link>
-        <Link href="/trails" className={textButton}>
-          Hunts and tours
-        </Link>
+        {!LYTE && (
+          <>
+            <Link href="/collections" className={textButton}>
+              Collections
+            </Link>
+            <Link href="/trails" className={textButton}>
+              Hunts and tours
+            </Link>
+          </>
+        )}
         <Link href="/account" className={textButton}>
           Account
         </Link>
@@ -416,12 +421,14 @@ export function YourDrops() {
 
       {!suspended && (
         <>
+          {(!LYTE || mine?.isStaff || (plan && allowed(plan).offers)) && (
           <Link href="/add" className={primaryButton}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
-            Add to the map
+            {LYTE ? "Put a deal on the map" : "Add to the map"}
           </Link>
+          )}
           <SearchBox />
         </>
       )}
@@ -449,9 +456,11 @@ export function YourDrops() {
         <ul className="flex flex-col divide-y divide-line">{grouped.loose.map(row)}</ul>
       )}
 
-      <div className="mt-auto border-t border-line pt-3">
-        <SkinPicker />
-      </div>
+      {!LYTE && (
+        <div className="mt-auto border-t border-line pt-3">
+          <SkinPicker />
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-sm text-muted">
         <span className="min-w-0 truncate">Signed in as {session.user.email}</span>

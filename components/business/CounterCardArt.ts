@@ -26,7 +26,14 @@ function lines(text: string, max: number, most: number): string[] {
   return out;
 }
 
-export function counterCardSvg(input: { code: string; business: string; counter: string; firstVisit: string | null }): string {
+export function counterCardSvg(input: {
+  code: string;
+  business: string;
+  counter: string;
+  firstVisit: string | null;
+  /** The 6 digits for typing in the app when the camera can't scan the code. */
+  backupCode?: string | null;
+}): string {
   const url = counterUrl(input.code);
   const { path, size } = qrPath(url);
   // 400 × 600 units = 4 × 6 inches at 100 units an inch.
@@ -47,8 +54,15 @@ export function counterCardSvg(input: { code: string; business: string; counter:
     ...deal.map((l, i) => text(112 + name.length * 30 + 10 + i * 24, l, 19, 600, "#0f7c84")),
     `<rect x="${qrX - 14}" y="${qrY - 14}" width="${qrSide + 28}" height="${qrSide + 28}" rx="12" fill="#ffffff" stroke="#14202b" stroke-width="3"/>`,
     `<path transform="translate(${qrX} ${qrY}) scale(${scale})" d="${path}" fill="#14202b" shape-rendering="crispEdges"/>`,
-    text(qrY + qrSide + 44, "Scan with your camera", 18, 600),
-    text(qrY + qrSide + 68, `or the Hololoco app to redeem`, 15, 400, "#53606b"),
+    ...(input.backupCode
+      ? [
+          text(qrY + qrSide + 42, "Scan with the Hololoco app to redeem", 16, 600),
+          text(qrY + qrSide + 70, `or type ${input.backupCode.slice(0, 3)} ${input.backupCode.slice(3)}`, 22, 700, "#0f7c84"),
+        ]
+      : [
+          text(qrY + qrSide + 44, "Scan with your camera", 18, 600),
+          text(qrY + qrSide + 68, `or the Hololoco app to redeem`, 15, 400, "#53606b"),
+        ]),
     text(578, `${url.replace(/^https:\/\/www\./, "")} · ${input.counter}`, 12, 400, "#53606b"),
     `</svg>`,
   ].join("");

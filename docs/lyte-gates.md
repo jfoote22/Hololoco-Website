@@ -38,7 +38,7 @@ and measure each.
 
 | Where | Gate | Lyte shows instead |
 |---|---|---|
-| `App.cs` `Start` | `Features.Lyte`, `Features.ClosedAlerts` | Map first: no privacy screen or sign-in at launch (they come with the first Save, in `LyteSignIn`). No closed-app alerts. |
+| `App.cs` `Start` | `Features.Lyte`, `Features.ClosedAlerts` | Map first: no privacy screen or sign-in at launch (they come with the first Redeem or Share, in `LyteSignIn`; before that, saved deals are kept on the phone and move to the account at sign-in). No closed-app alerts. |
 | `App.cs` `Filters` | `Features.Lyte` | Business and Mine only. |
 | `App.cs` `Passes` ("business") | `Features.Lyte` | Deals only (no collectibles or quest objects). |
 | `App.cs` `BuildChrome` level pill | `Features.Levels` | Hidden. |

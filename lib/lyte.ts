@@ -46,20 +46,6 @@ export type Thanks = {
   valueCents: number | null;
 };
 
-export type SharedDeal = {
-  code: string;
-  dropId: string;
-  from: string;
-  drop: {
-    id: string;
-    title: string;
-    description?: string;
-    placement: { lat: number; lng: number };
-    owner: { name: string };
-    offer?: { savings?: string | null; terms?: string | null } | null;
-  } | null;
-};
-
 const NOT_SET_UP = "Hololoco isn't switched on here yet.";
 
 const blastWords: Record<string, string> = {

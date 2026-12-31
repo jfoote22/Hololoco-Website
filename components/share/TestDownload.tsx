@@ -7,7 +7,14 @@
 import { primaryButton, secondaryButton, textButton } from "@/components/ui";
 import { APK, isAndroid } from "@/lib/download";
 
-export function TestDownload({ openLink }: { openLink: string }) {
+/** For the app to find the first time it opens: an install by hand can't carry the deal itself. */
+function copyLink(code: string) {
+  // Some in-app browsers have no clipboard, or refuse: step 3 covers them.
+  navigator.clipboard?.writeText(`https://www.hololoco.com/s/${code}`).catch(() => {});
+}
+
+export function TestDownload({ code }: { code: string }) {
+  const openLink = `hololoco://s/${code}`;
   if (!isAndroid())
     return (
       <>
@@ -22,7 +29,7 @@ export function TestDownload({ openLink }: { openLink: string }) {
     );
   return (
     <>
-      <a href={APK} className={primaryButton}>
+      <a href={APK} onClick={() => copyLink(code)} className={primaryButton}>
         Download the Android test version
       </a>
       <a href={openLink} className={secondaryButton}>
@@ -30,9 +37,15 @@ export function TestDownload({ openLink }: { openLink: string }) {
       </a>
       <div className="flex flex-col gap-1.5 rounded-lg bg-wash px-3 py-2.5 text-sm">
         <ol className="flex list-decimal flex-col gap-1 pl-4">
-          <li>Download it (about 42 MB), then open the file.</li>
+          <li>
+            Download it (about 42 MB), then open the file. Chrome may say &ldquo;File might be harmful&rdquo;, as it does for apps from outside
+            Google Play.
+          </li>
           <li>Android asks you to allow installs from your browser, and may warn you, because it isn&apos;t from Google Play.</li>
-          <li>Once it&apos;s installed, come back here and tap &ldquo;I have the app&rdquo; to get this deal.</li>
+          <li>
+            Open the app, and it takes you to this deal. (Download also copies this deal&apos;s link, so the app can find it.) If it doesn&apos;t,
+            come back here and tap &ldquo;I have the app&rdquo;.
+          </li>
         </ol>
         <p className="text-[13px] text-muted">
           This is an early test version, so expect rough edges. Installing it is your choice. It doesn&apos;t update itself: new versions are

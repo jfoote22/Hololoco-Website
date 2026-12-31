@@ -60,7 +60,7 @@ export function ShareLanding({ code }: { code: string }) {
             {APP_STORE && <a href={APP_STORE} className={secondaryButton}>Download on the App Store</a>}
           </>
         ) : (
-          <TestDownload openLink={`hololoco://s/${deal.code}`} />
+          <TestDownload code={deal.code} />
         )}
       </div>
     </div>

@@ -5,11 +5,10 @@
 
 import { useEffect, useState } from "react";
 import { FocusDrop } from "@/components/map/FocusDrop";
-import { primaryButton, secondaryButton, textButton } from "@/components/ui";
+import { TestDownload } from "@/components/share/TestDownload";
+import { primaryButton, secondaryButton } from "@/components/ui";
+import { APP_STORE, PLAY } from "@/lib/download";
 import { openShare, type SharedDeal } from "@/lib/share";
-
-const PLAY = process.env.NEXT_PUBLIC_PLAY_STORE_URL ?? "";
-const APP_STORE = process.env.NEXT_PUBLIC_APP_STORE_URL ?? "";
 
 export function ShareLanding({ code }: { code: string }) {
   const [deal, setDeal] = useState<SharedDeal | null | undefined>(undefined);
@@ -61,13 +60,7 @@ export function ShareLanding({ code }: { code: string }) {
             {APP_STORE && <a href={APP_STORE} className={secondaryButton}>Download on the App Store</a>}
           </>
         ) : (
-          // Not in the stores yet: most people here have no app for a button to open.
-          <>
-            <p className="rounded-lg bg-wash px-3 py-2.5 text-sm">The Hololoco app is coming soon to Google Play and the App Store.</p>
-            <a href={`hololoco://s/${deal.code}`} className={`${textButton} self-start`}>
-              Already have the app? Open this deal
-            </a>
-          </>
+          <TestDownload openLink={`hololoco://s/${deal.code}`} />
         )}
       </div>
     </div>

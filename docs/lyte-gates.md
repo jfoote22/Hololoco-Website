@@ -20,7 +20,7 @@ and measure each.
 | `Collections` | The Collections filter; collectible lines on a pin's card; the bag's Collectibles and Awards tabs (with `Bag`). |
 | `Friends` | Friends, notes, gifts and trades on Me; pass-on coupons after a redemption. |
 | `Ar` | Open in AR, View in AR, the monkey companion. |
-| `Looks` | Me > Look (visual themes). |
+| `Looks` | Me > Look (visual themes). Back on in Lyte since 2026-12-31. |
 | `ClosedAlerts` | Alerts while the app is closed (`Alerts.Resume`, the Me switch). |
 | `Events` | The Events list (first bottom button), the All and Events filters, events around town. |
 | `Bag` | The full bag (Lyte's Saved list stands in). Bottom bar goes back to Map/Quests/Explore/Bag/Me. |

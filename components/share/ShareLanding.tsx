@@ -5,9 +5,9 @@
 
 import { useEffect, useState } from "react";
 import { FocusDrop } from "@/components/map/FocusDrop";
-import { primaryButton, secondaryButton } from "@/components/ui";
+import { primaryButton, secondaryButton, textButton } from "@/components/ui";
 import type { PublicDrop } from "@/lib/drops/types";
-import type { SharedDeal } from "@/lib/lyte";
+import type { SharedDeal } from "@/lib/share";
 import { browserClient } from "@/lib/supabase/browser";
 
 const PLAY = process.env.NEXT_PUBLIC_PLAY_STORE_URL ?? "";
@@ -17,15 +17,12 @@ export function ShareLanding({ code }: { code: string }) {
   const [deal, setDeal] = useState<SharedDeal | null | undefined>(undefined);
 
   useEffect(() => {
-    const client = browserClient();
-    if (!client) {
-      setDeal(null);
-      return;
-    }
     let live = true;
-    void client.rpc("lyte_open_share", { code }).then(({ data, error }) => {
-      if (live) setDeal(error || !data ? null : (data as SharedDeal));
-    });
+    async function open() {
+      const result = await browserClient()?.rpc("lyte_open_share", { code });
+      if (live) setDeal(!result || result.error || !result.data ? null : (result.data as SharedDeal));
+    }
+    void open();
     return () => {
       live = false;
     };
@@ -59,13 +56,22 @@ export function ShareLanding({ code }: { code: string }) {
         <p className="text-sm text-muted">
           Save the deal in the app, then redeem it at {drop.owner.name}&apos;s counter. No need to be there to save it.
         </p>
-        <a href={`hololoco://s/${deal.code}`} className={primaryButton}>
-          Open it in the app
-        </a>
-        {PLAY && <a href={PLAY} className={secondaryButton}>Get it on Google Play</a>}
-        {APP_STORE && <a href={APP_STORE} className={secondaryButton}>Download on the App Store</a>}
-        {!PLAY && !APP_STORE && (
-          <p className="rounded-lg bg-wash px-3 py-2.5 text-sm">The Hololoco app is coming soon to Google Play and the App Store.</p>
+        {PLAY || APP_STORE ? (
+          <>
+            <a href={`hololoco://s/${deal.code}`} className={primaryButton}>
+              Open it in the app
+            </a>
+            {PLAY && <a href={PLAY} className={secondaryButton}>Get it on Google Play</a>}
+            {APP_STORE && <a href={APP_STORE} className={secondaryButton}>Download on the App Store</a>}
+          </>
+        ) : (
+          // Not in the stores yet: most people here have no app for a button to open.
+          <>
+            <p className="rounded-lg bg-wash px-3 py-2.5 text-sm">The Hololoco app is coming soon to Google Play and the App Store.</p>
+            <a href={`hololoco://s/${deal.code}`} className={`${textButton} self-start`}>
+              Already have the app? Open this deal
+            </a>
+          </>
         )}
       </div>
     </div>

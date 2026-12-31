@@ -6,9 +6,7 @@
 import { useEffect, useState } from "react";
 import { FocusDrop } from "@/components/map/FocusDrop";
 import { primaryButton, secondaryButton, textButton } from "@/components/ui";
-import type { PublicDrop } from "@/lib/drops/types";
-import type { SharedDeal } from "@/lib/share";
-import { browserClient } from "@/lib/supabase/browser";
+import { openShare, type SharedDeal } from "@/lib/share";
 
 const PLAY = process.env.NEXT_PUBLIC_PLAY_STORE_URL ?? "";
 const APP_STORE = process.env.NEXT_PUBLIC_APP_STORE_URL ?? "";
@@ -18,11 +16,9 @@ export function ShareLanding({ code }: { code: string }) {
 
   useEffect(() => {
     let live = true;
-    async function open() {
-      const result = await browserClient()?.rpc("lyte_open_share", { code });
-      if (live) setDeal(!result || result.error || !result.data ? null : (result.data as SharedDeal));
-    }
-    void open();
+    void openShare(code).then((found) => {
+      if (live) setDeal(found);
+    });
     return () => {
       live = false;
     };
@@ -42,7 +38,7 @@ export function ShareLanding({ code }: { code: string }) {
   const savings = drop.offer?.savings ?? drop.title;
   return (
     <div className="flex flex-col gap-4">
-      <FocusDrop drop={drop as unknown as PublicDrop} />
+      <FocusDrop drop={drop} />
       <div className="flex flex-col gap-1">
         <p className="text-sm font-semibold text-accent">{deal.from} sent you a deal</p>
         <h1 className="text-[24px] font-bold leading-tight">{savings}</h1>
